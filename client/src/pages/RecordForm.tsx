@@ -125,10 +125,7 @@ export default function RecordForm() {
           <Picker
             columns={[members.map((m) => ({ label: m.name, value: m.id }))]}
           >
-            {(value) => {
-              const member = members.find((m) => m.id === value?.[0]);
-              return member?.name || '请选择成员';
-            }}
+            {(items) => items?.[0]?.label || '请选择成员'}
           </Picker>
         </Form.Item>
 
@@ -140,10 +137,7 @@ export default function RecordForm() {
           onClick={(e, pickerRef) => pickerRef.current?.open()}
         >
           <Picker columns={[RECORD_TYPES]}>
-            {(value) => {
-              const type = RECORD_TYPES.find((t) => t.value === value?.[0]);
-              return type?.label || '请选择类型';
-            }}
+            {(items) => items?.[0]?.label || '请选择类型'}
           </Picker>
         </Form.Item>
 

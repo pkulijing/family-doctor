@@ -40,6 +40,6 @@ app.use((err, req, res, next) => {
   res.status(500).json({ success: false, message: err.message || '服务器内部错误' });
 });
 
-app.listen(PORT, () => {
-  console.log(`🏥 家庭医生服务器运行在 http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`🏥 家庭医生服务器运行在 http://0.0.0.0:${PORT}`);
 });

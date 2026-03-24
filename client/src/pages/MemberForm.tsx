@@ -114,13 +114,13 @@ export default function MemberForm() {
 
         <Form.Item name="relation" label="关系" trigger="onConfirm" onClick={(e, pickerRef) => pickerRef.current?.open()}>
           <Picker columns={[RELATIONS.map((r) => ({ label: r, value: r }))]}>
-            {(value) => value?.[0] || '请选择关系'}
+            {(items) => items?.[0]?.label || '请选择关系'}
           </Picker>
         </Form.Item>
 
         <Form.Item name="gender" label="性别" trigger="onConfirm" onClick={(e, pickerRef) => pickerRef.current?.open()}>
           <Picker columns={[[{ label: '男', value: '男' }, { label: '女', value: '女' }]]}>
-            {(value) => value?.[0] || '请选择性别'}
+            {(items) => items?.[0]?.label || '请选择性别'}
           </Picker>
         </Form.Item>
 
@@ -132,7 +132,7 @@ export default function MemberForm() {
 
         <Form.Item name="blood_type" label="血型" trigger="onConfirm" onClick={(e, pickerRef) => pickerRef.current?.open()}>
           <Picker columns={[BLOOD_TYPES.map((b) => ({ label: b, value: b }))]}>
-            {(value) => value?.[0] || '请选择血型'}
+            {(items) => items?.[0]?.label || '请选择血型'}
           </Picker>
         </Form.Item>
 
