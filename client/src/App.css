@@ -1,0 +1,282 @@
+/* 全局变量 */
+:root {
+  --primary-color: #1677ff;
+  --success-color: #52c41a;
+  --warning-color: #faad14;
+  --danger-color: #ff4d4f;
+  --text-color: #333;
+  --text-secondary: #666;
+  --border-color: #eee;
+  --bg-color: #f5f5f5;
+}
+
+/* 重置和基础样式 */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body, #root {
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  background-color: var(--bg-color);
+  color: var(--text-color);
+}
+
+/* 应用容器 */
+.app-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: 500px;
+  margin: 0 auto;
+  background-color: #fff;
+}
+
+.app-main {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: 50px;
+}
+
+.app-tabbar {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 500px;
+  background: #fff;
+  border-top: 1px solid var(--border-color);
+}
+
+/* 页面通用样式 */
+.page {
+  min-height: 100%;
+  background: var(--bg-color);
+}
+
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px;
+  background: linear-gradient(135deg, var(--primary-color) 0%, #4a90d9 100%);
+  color: #fff;
+}
+
+.page-header h1 {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.page-header p {
+  font-size: 12px;
+  opacity: 0.8;
+  margin-top: 4px;
+}
+
+/* 加载状态 */
+.loading-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 200px;
+}
+
+/* 首页样式 */
+.home-page .page-header {
+  padding: 24px 16px;
+}
+
+.section {
+  padding: 16px;
+}
+
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.section-header h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* 成员卡片网格 */
+.member-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.member-card {
+  cursor: pointer;
+  transition: transform 0.2s;
+}
+
+.member-card:active {
+  transform: scale(0.98);
+}
+
+.member-card-content {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.member-card .member-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.member-card .member-info h3 {
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.member-card .member-info .relation {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.member-card .arrow {
+  color: #ccc;
+}
+
+/* 快捷操作 */
+.quick-actions {
+  padding: 16px;
+  padding-top: 8px;
+}
+
+/* 成员详情页 */
+.member-detail-page .member-profile {
+  margin: 16px;
+}
+
+.profile-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.profile-info h2 {
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
+.profile-info .tags {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.health-info {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.health-info .info-item {
+  margin-bottom: 8px;
+}
+
+.health-info .label {
+  color: var(--text-secondary);
+  margin-right: 8px;
+}
+
+.quick-add {
+  display: flex;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+
+/* 记录详情页 */
+.record-detail-page .record-card {
+  margin: 16px;
+}
+
+.record-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+
+.record-header h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.record-meta {
+  background: var(--bg-color);
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+
+.record-meta .meta-item {
+  display: flex;
+  margin-bottom: 8px;
+}
+
+.record-meta .meta-item:last-child {
+  margin-bottom: 0;
+}
+
+.record-meta .label {
+  color: var(--text-secondary);
+  width: 50px;
+  flex-shrink: 0;
+}
+
+.record-content {
+  margin-bottom: 16px;
+}
+
+.record-content h3,
+.record-images h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--text-secondary);
+}
+
+.record-content p {
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.image-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.record-footer {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 表单样式优化 */
+.adm-form-item-label {
+  width: 70px !important;
+}
+
+/* 移动端适配 */
+@media (max-width: 375px) {
+  .member-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,20 @@
+node_modules/
+.env.local
+
+# IDE
+.idea/
+.vscode/
+
+# Shell/system config (sandbox artifacts)
+.bash_profile
+.bashrc
+.zshrc
+.zprofile
+.profile
+.gitconfig
+.gitmodules
+.ripgreprc
+.mcp.json
+
+# Claude Code
+.claude/
