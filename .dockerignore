@@ -1,20 +1,51 @@
+# 版本控制、CI 与编辑器
 .git/
 .gitignore
+.gitattributes
+.github/
+.vscode/
+.idea/
+
+# 环境变量、密钥与证书
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.crt
+*.p12
+frontend/*.local
+
+# 本地运行数据与 SQLite 文件
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python 虚拟环境、测试与缓存
 .venv/
+venv/
+tests/
 .pytest_cache/
 .ruff_cache/
-.vscode/
-.env.local
-**/.env.local
-frontend/*.local
-data/
-docs/
-tests/
+.coverage
+.coverage.*
+htmlcov/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 前端依赖、构建产物与测试缓存
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/coverage/
-**/__pycache__/
-*.py[cod]
-*.egg-info/
+
+# 文档与非构建辅助文件（注意：pyproject.toml 依赖 README.md，切勿排除）
+docs/
+docker-compose*.yml
+*.tar
 .DS_Store

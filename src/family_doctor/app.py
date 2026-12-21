@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import logging
+import sqlite3
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +28,8 @@ from family_doctor.routers import (
 )
 from family_doctor.services.file_storage import FileStorage
 from family_doctor.services.settings_service import SettingsService
+
+logger = logging.getLogger(__name__)
 
 
 def _resolve_static_dir(config: AppConfig, *, auto_detect: bool) -> Path | None:
@@ -52,9 +57,18 @@ def create_app(
     storage = FileStorage(data_dir / "uploads")
     settings_service = SettingsService(db, cfg)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        try:
+            db.checkpoint()
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("SQLite WAL checkpoint on shutdown failed: %s", exc)
+
     app = FastAPI(
         title="家庭医生 · 家庭健康档案",
         version="0.2.0",
+        lifespan=lifespan,
     )
     app.state.config = cfg
     app.state.db = db

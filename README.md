@@ -11,20 +11,27 @@
 - **自适应交互与深色主题**：手机端底部 5 Tab 导航，桌面端（≥768px）左侧导航 + 宽屏双栏对照预览 PDF；默认深色主题，支持浅色 / 跟随系统切换。
 - **便捷备份**：系统设置页支持 SQLite `VACUUM INTO` 一致性热备份 `.db` 下载，以及不含任何 API Key 的 JSON 数据导出。
 
-## NAS Docker Compose 一键部署
+## 部署
 
-1. 在 NAS 上准备项目目录并确认 `docker-compose.yml` 所在位置。
-2. 构建并启动容器：
+### 极空间 NAS 自动更新部署（推荐）
+
+生产环境使用 **GitHub Actions（`master` 测试 + 双架构构建）→ 阿里云 ACR 公开仓库 → 极空间 Compose + Watchtower** 自动更新流水线，宿主机端口 `9898:8080`，无需上传源码或手动 build。完整 Compose YAML、Watchtower 复用说明与 Tailscale HTTPS 可选配置见 [docs/部署指南-极空间NAS.md](./docs/部署指南-极空间NAS.md)。
+
+### 本地 Docker Compose 调试
+
+根目录下 [docker-compose.yml](./docker-compose.yml) 面向本机源码构建调试（`build: .` + `./data:/app/data`，默认端口 `8080`，不含生产密钥）：
+
+1. 构建并启动容器：
 
    ```bash
    docker compose up -d --build
    ```
 
-3. 浏览器访问：`http://<NAS-IP>:8080`
-4. 数据与备份：
+2. 浏览器访问：`http://127.0.0.1:8080`
+3. 数据与备份：
    - 全部数据位于挂载目录 `./data/`：包含 `family-doctor.db` 与 `uploads/`（图片与 PDF 原件）。
    - 定期复制 `./data/` 或在网页「系统设置」点击下载 `.db` 热备份即可完成备份与迁移。
-5. AI 接口配置（可选）：
+4. AI 接口配置（可选）：
    - 推荐直接打开网页「系统设置」选择预设模板填写并测试连接（网页配置优先于环境变量，API Key 始终脱敏显示）。
    - 也可在 `docker-compose.yml` 的 `environment` 中取消注释 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 等变量。
 

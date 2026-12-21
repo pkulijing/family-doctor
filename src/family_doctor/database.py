@@ -175,6 +175,11 @@ class Database:
         with self.connect() as conn:
             conn.execute("VACUUM INTO ?", (str(target_path),))
 
+    def checkpoint(self) -> None:
+        """将 WAL 日志刷回主库文件，便于容器优雅退出时安全落盘。"""
+        with self.connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def ping(self) -> bool:
         with self.connect() as conn:
             row = conn.execute("SELECT 1").fetchone()

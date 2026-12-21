@@ -3,6 +3,9 @@
 import sqlite3
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
+from family_doctor.app import create_app
 from family_doctor.config import load_config
 from family_doctor.database import Database
 from family_doctor.services.settings_service import SettingsService
@@ -102,3 +105,29 @@ def test_settings_service_masks_and_preserves_api_key(tmp_path: Path) -> None:
     )
     assert svc.get_ai_runtime_config().api_key == ""
     assert svc.get_ai_settings_public()["has_api_key"] is False
+
+
+def test_database_checkpoint_and_app_lifespan_shutdown(tmp_path: Path) -> None:
+    db_path = tmp_path / "family-doctor.db"
+    db = Database(db_path)
+    db.initialize()
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO members (id, name, relation) VALUES (?, ?, ?)",
+            ("m-wal", "李四", "配偶"),
+        )
+        conn.commit()
+
+    db.checkpoint()
+    with sqlite3.connect(db_path) as raw_conn:
+        row = raw_conn.execute("SELECT name FROM members WHERE id='m-wal'").fetchone()
+        assert row == ("李四",)
+
+    cfg = load_config(
+        env={"DATA_DIR": str(tmp_path)},
+        env_file=tmp_path / "none.env",
+    )
+    with TestClient(create_app(cfg)) as client:
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+        assert resp.json()["db_ok"] is True
