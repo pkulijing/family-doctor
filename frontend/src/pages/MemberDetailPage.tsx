@@ -14,9 +14,11 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   calcAge,
+  formatConversionHint,
   formatIndicatorValue,
   INDICATOR_STATUS_LABELS,
   type IndicatorTrend,
+  isAbnormalStatus,
   isLongIndicatorValue,
   type MedicalRecord,
   type Medication,
@@ -364,7 +366,7 @@ export function MemberDetailPage() {
           ) : (
             summary.groups.map((group) => {
               const items = onlyAbnormal
-                ? group.items.filter((i) => i.status !== "normal")
+                ? group.items.filter((i) => isAbnormalStatus(i.status))
                 : group.items;
               if (items.length === 0) return null;
               return (
@@ -574,68 +576,85 @@ export function MemberDetailPage() {
                 key={trend.canonical_name}
                 points={trend.points}
                 unit={trend.unit}
+                valueType={trend.value_type}
+                pairGroupTitle={trend.pair_group_title}
+                pairedSeries={trend.paired_series}
               />
-              <div className="space-y-2">
-                <div className="text-sm font-medium">历史检测明细</div>
-                <div className="divide-y rounded-lg border">
-                  {trend.points
-                    .slice()
-                    .reverse()
-                    .map((p) => {
-                      const valueDisplay = formatIndicatorValue(p.value_text, p.unit);
-                      const isLong = isLongIndicatorValue(p.value_text, p.unit);
-                      return (
-                        <div key={p.id} className="px-3 py-2 text-sm min-w-0">
-                          {isLong ? (
-                            <div className="space-y-1.5 min-w-0">
-                              <div className="flex items-start justify-between gap-2 min-w-0">
+              {!(
+                trend.value_type === "text" && !trend.points.some((p) => p.value_num !== null)
+              ) && (
+                <div className="space-y-2">
+                  <div className="text-sm font-medium">历史检测明细</div>
+                  <div className="divide-y rounded-lg border">
+                    {trend.points
+                      .slice()
+                      .reverse()
+                      .map((p) => {
+                        const valueDisplay = formatIndicatorValue(p.value_text, p.unit);
+                        const isLong = isLongIndicatorValue(p.value_text, p.unit);
+                        const convHint = formatConversionHint(p);
+                        return (
+                          <div key={p.id} className="px-3 py-2 text-sm min-w-0">
+                            {isLong ? (
+                              <div className="space-y-1.5 min-w-0">
+                                <div className="flex items-start justify-between gap-2 min-w-0">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-medium break-words">
+                                      {p.measured_at}
+                                      {p.hospital ? ` · ${p.hospital}` : ""}
+                                    </div>
+                                    <Link
+                                      to={`/records/${p.record_id}`}
+                                      className="text-xs text-primary hover:underline break-words"
+                                    >
+                                      {p.record_title ?? "查看原报告"}
+                                    </Link>
+                                  </div>
+                                  <Badge
+                                    variant={statusBadgeVariant(p.status)}
+                                    className="shrink-0"
+                                  >
+                                    {INDICATOR_STATUS_LABELS[p.status]}
+                                  </Badge>
+                                </div>
+                                <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                                  {valueDisplay}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-between gap-2 min-w-0">
                                 <div className="min-w-0 flex-1">
-                                  <div className="font-medium break-words">
+                                  <div className="font-medium truncate">
                                     {p.measured_at}
                                     {p.hospital ? ` · ${p.hospital}` : ""}
                                   </div>
-                                  <Link
-                                    to={`/records/${p.record_id}`}
-                                    className="text-xs text-primary hover:underline break-words"
+                                  <div className="text-xs text-muted-foreground truncate">
+                                    <Link
+                                      to={`/records/${p.record_id}`}
+                                      className="text-primary hover:underline"
+                                    >
+                                      {p.record_title ?? "查看原报告"}
+                                    </Link>
+                                    {convHint ? ` · ${convHint}` : ""}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-semibold">{valueDisplay}</span>
+                                  <Badge
+                                    variant={statusBadgeVariant(p.status)}
+                                    className="shrink-0"
                                   >
-                                    {p.record_title ?? "查看原报告"}
-                                  </Link>
+                                    {INDICATOR_STATUS_LABELS[p.status]}
+                                  </Badge>
                                 </div>
-                                <Badge variant={statusBadgeVariant(p.status)} className="shrink-0">
-                                  {INDICATOR_STATUS_LABELS[p.status]}
-                                </Badge>
                               </div>
-                              <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
-                                {valueDisplay}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-2 min-w-0">
-                              <div className="min-w-0 flex-1">
-                                <div className="font-medium truncate">
-                                  {p.measured_at}
-                                  {p.hospital ? ` · ${p.hospital}` : ""}
-                                </div>
-                                <Link
-                                  to={`/records/${p.record_id}`}
-                                  className="text-xs text-primary hover:underline truncate block"
-                                >
-                                  {p.record_title ?? "查看原报告"}
-                                </Link>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="font-semibold">{valueDisplay}</span>
-                                <Badge variant={statusBadgeVariant(p.status)} className="shrink-0">
-                                  {INDICATOR_STATUS_LABELS[p.status]}
-                                </Badge>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </DialogContent>

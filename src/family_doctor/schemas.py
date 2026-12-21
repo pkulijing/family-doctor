@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 RecordType = Literal["report", "diagnosis", "examination", "prescription", "symptom"]
-IndicatorStatus = Literal["normal", "high", "low", "abnormal"]
+IndicatorStatus = Literal["normal", "high", "low", "abnormal", "not_done"]
+IndicatorValueType = Literal["numeric", "semi_quant", "text"]
 Gender = Literal["male", "female"]
 
 
@@ -59,7 +60,9 @@ class IndicatorInput(BaseModel):
     category: str | None = None
     name: str = Field(..., min_length=1, max_length=200)
     canonical_name: str | None = None
+    canonical_code: str | None = None
     code: str | None = None
+    value_type: IndicatorValueType | None = None
     value_num: float | None = Field(default=None, allow_inf_nan=False)
     value_text: str = Field(..., max_length=2000)
     unit: str | None = None
@@ -69,6 +72,12 @@ class IndicatorInput(BaseModel):
     status: IndicatorStatus | None = None
     measured_at: str | None = None
     notes: str | None = None
+    raw_category: str | None = None
+    raw_name: str | None = None
+    raw_value_text: str | None = None
+    raw_unit: str | None = None
+    raw_ref_range: str | None = None
+    source_group_id: str | None = None
 
 
 class IndicatorCreate(IndicatorInput):
@@ -101,7 +110,9 @@ class IndicatorOut(BaseModel):
     category: str
     name: str
     canonical_name: str
+    canonical_code: str | None = None
     code: str | None = None
+    value_type: IndicatorValueType = "numeric"
     value_num: float | None = None
     value_text: str
     unit: str | None = None
@@ -111,6 +122,12 @@ class IndicatorOut(BaseModel):
     status: IndicatorStatus
     measured_at: str | None = None
     notes: str | None = None
+    raw_category: str | None = None
+    raw_name: str | None = None
+    raw_value_text: str | None = None
+    raw_unit: str | None = None
+    raw_ref_range: str | None = None
+    source_group_id: str | None = None
     created_at: str
 
 
@@ -134,6 +151,7 @@ class IndicatorTrendPointOut(BaseModel):
     record_title: str | None = None
     hospital: str | None = None
     measured_at: str
+    name: str | None = None
     value_num: float | None = None
     value_text: str
     unit: str | None = None
@@ -142,15 +160,70 @@ class IndicatorTrendPointOut(BaseModel):
     ref_range: str | None = None
     status: IndicatorStatus
     notes: str | None = None
+    raw_name: str | None = None
+    raw_value_text: str | None = None
+    raw_unit: str | None = None
+    raw_ref_range: str | None = None
+
+
+class IndicatorPairedSeriesOut(BaseModel):
+    canonical_name: str
+    canonical_code: str | None = None
+    short_label: str
+    unit: str | None = None
+    points: list[IndicatorTrendPointOut]
 
 
 class IndicatorTrendOut(BaseModel):
     member_id: str
     canonical_name: str
+    canonical_code: str | None = None
     code: str | None = None
     category: str
+    value_type: IndicatorValueType = "numeric"
     unit: str | None = None
     points: list[IndicatorTrendPointOut]
+    pair_group_title: str | None = None
+    paired_series: list[IndicatorPairedSeriesOut] = Field(default_factory=list)
+
+
+class RenormalizeRequest(BaseModel):
+    remove_invoice_items: bool = True
+
+
+class RenormalizeSampleOut(BaseModel):
+    record_title: str | None = None
+    measured_at: str | None = None
+    change_type: str
+    before: str
+    after: str
+
+
+class RenormalizePreviewOut(BaseModel):
+    total_before: int
+    total_after: int
+    unique_canonical_before: int
+    unique_canonical_after: int
+    unique_category_before: int
+    unique_category_after: int
+    split_source_count: int
+    split_output_count: int
+    unit_converted_count: int
+    status_fixed_count: int
+    false_abnormal_fixed_count: int
+    category_fixed_count: int
+    canonical_changed_count: int
+    deduped_count: int
+    invoice_items_count: int
+    invoice_items_removed: int
+    samples: list[RenormalizeSampleOut] = Field(default_factory=list)
+
+
+class RenormalizeApplyOut(RenormalizePreviewOut):
+    inserted_count: int
+    updated_count: int
+    deleted_count: int
+    unchanged_count: int
 
 
 class RecordOut(BaseModel):
@@ -297,7 +370,9 @@ class ParsedIndicatorOut(BaseModel):
     category: str
     name: str
     canonical_name: str
+    canonical_code: str | None = None
     code: str | None = None
+    value_type: IndicatorValueType = "numeric"
     value_num: float | None = None
     value_text: str
     unit: str | None = None
@@ -306,6 +381,12 @@ class ParsedIndicatorOut(BaseModel):
     ref_range: str | None = None
     status: IndicatorStatus
     notes: str | None = None
+    raw_category: str | None = None
+    raw_name: str | None = None
+    raw_value_text: str | None = None
+    raw_unit: str | None = None
+    raw_ref_range: str | None = None
+    source_group_id: str | None = None
 
 
 class AIParseOut(BaseModel):

@@ -13,7 +13,16 @@ from family_doctor.routers.deps import (
     prepare_indicator_fields,
     serialize_indicator,
 )
-from family_doctor.schemas import DeleteOut, IndicatorCreate, IndicatorOut, IndicatorUpdate
+from family_doctor.schemas import (
+    DeleteOut,
+    IndicatorCreate,
+    IndicatorOut,
+    IndicatorUpdate,
+    RenormalizeApplyOut,
+    RenormalizePreviewOut,
+    RenormalizeRequest,
+)
+from family_doctor.services.indicator_renormalizer import apply_renormalize, preview_renormalize
 
 router = APIRouter(prefix="/api/indicators", tags=["indicators"])
 
@@ -55,7 +64,7 @@ def list_indicators(
         params.append(record_id)
     if status_filter:
         if status_filter == "abnormal_any":
-            clauses.append("i.status != 'normal'")
+            clauses.append("i.status IN ('high', 'low', 'abnormal')")
         else:
             clauses.append("i.status = ?")
             params.append(status_filter)
@@ -84,6 +93,31 @@ def list_indicators(
         return [serialize_indicator(row) for row in rows]
 
 
+@router.post("/renormalize/preview", response_model=RenormalizePreviewOut)
+def preview_indicator_renormalize(
+    request: Request,
+    payload: RenormalizeRequest | None = None,
+) -> dict[str, Any]:
+    body = payload or RenormalizeRequest()
+    db = get_db(request)
+    with db.connect() as conn:
+        return preview_renormalize(conn, remove_invoice_items=body.remove_invoice_items)
+
+
+@router.post("/renormalize/apply", response_model=RenormalizeApplyOut)
+def apply_indicator_renormalize(
+    request: Request,
+    payload: RenormalizeRequest | None = None,
+) -> dict[str, Any]:
+    body = payload or RenormalizeRequest()
+    db = get_db(request)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        result = apply_renormalize(conn, remove_invoice_items=body.remove_invoice_items)
+        conn.commit()
+        return result
+
+
 @router.post("", response_model=IndicatorOut, status_code=status.HTTP_201_CREATED)
 def create_indicator(payload: IndicatorCreate, request: Request) -> dict[str, Any]:
     db = get_db(request)
@@ -99,7 +133,11 @@ def create_indicator(payload: IndicatorCreate, request: Request) -> dict[str, An
         member_id = payload.member_id or rec["member_id"]
         if member_id != rec["member_id"]:
             raise HTTPException(status_code=400, detail="指标所属成员必须与关联记录一致")
-        if conn.execute("SELECT 1 FROM members WHERE id = ?", (member_id,)).fetchone() is None:
+        member_row = conn.execute(
+            "SELECT gender FROM members WHERE id = ?",
+            (member_id,),
+        ).fetchone()
+        if member_row is None:
             raise HTTPException(status_code=404, detail="家庭成员不存在")
         prepared = prepare_indicator_fields(
             name=payload.name,
@@ -115,14 +153,22 @@ def create_indicator(payload: IndicatorCreate, request: Request) -> dict[str, An
             status=payload.status,
             measured_at=payload.measured_at or rec["visit_date"],
             notes=payload.notes,
+            gender=member_row["gender"],
+            raw_category=payload.raw_category,
+            raw_name=payload.raw_name,
+            raw_value_text=payload.raw_value_text,
+            raw_unit=payload.raw_unit,
+            raw_ref_range=payload.raw_ref_range,
+            source_group_id=payload.source_group_id,
         )
         conn.execute(
             """
             INSERT INTO checkup_indicators (
-                id, record_id, member_id, category, name, canonical_name, code,
-                value_num, value_text, unit, ref_low, ref_high, ref_range,
-                status, measured_at, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, record_id, member_id, category, name, canonical_name, canonical_code, code,
+                value_type, value_num, value_text, unit, ref_low, ref_high, ref_range,
+                status, measured_at, notes,
+                raw_category, raw_name, raw_value_text, raw_unit, raw_ref_range, source_group_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 indicator_id,
@@ -131,7 +177,9 @@ def create_indicator(payload: IndicatorCreate, request: Request) -> dict[str, An
                 prepared["category"],
                 prepared["name"],
                 prepared["canonical_name"],
+                prepared["canonical_code"],
                 prepared["code"],
+                prepared["value_type"],
                 prepared["value_num"],
                 prepared["value_text"],
                 prepared["unit"],
@@ -141,6 +189,12 @@ def create_indicator(payload: IndicatorCreate, request: Request) -> dict[str, An
                 prepared["status"],
                 prepared["measured_at"],
                 prepared["notes"],
+                prepared["raw_category"],
+                prepared["raw_name"],
+                prepared["raw_value_text"],
+                prepared["raw_unit"],
+                prepared["raw_ref_range"],
+                prepared["source_group_id"],
             ),
         )
         result = _fetch_indicator(conn, indicator_id)
@@ -215,33 +269,79 @@ def update_indicator(
             )
         )
 
+        member_row = conn.execute(
+            "SELECT gender FROM members WHERE id = ?",
+            (existing["member_id"],),
+        ).fetchone()
+        member_gender = member_row["gender"] if member_row else None
+
+        value_or_ref_changed = any(k in data for k in ("value_text", "value_num", "ref_range", "ref_low", "ref_high", "unit"))
+        was_unit_converted = bool(
+            existing["raw_unit"]
+            and existing["unit"]
+            and str(existing["raw_unit"]).strip().lower() != str(existing["unit"]).strip().lower()
+        )
+        effective_unit = data["unit"] if "unit" in data else existing["unit"]
+        # 编辑弹窗展示与提交均基于已规整列（allow_split=False, prefer_raw=False），避免拆分行串改或旧 raw_unit 二次换算
+        raw_category_to_store = (
+            data["category"]
+            if "category" in data
+            else (None if name_changed else existing["raw_category"])
+        )
+        raw_name_to_store = name if name_changed else existing["raw_name"]
+        raw_value_to_store = value_text if "value_text" in data else existing["raw_value_text"]
+        if "unit" in data:
+            raw_unit_to_store = data["unit"]
+        elif was_unit_converted and ("value_text" in data or "ref_range" in data):
+            raw_unit_to_store = existing["unit"]
+        else:
+            raw_unit_to_store = existing["raw_unit"]
+        raw_ref_to_store = ref_range if "ref_range" in data else existing["raw_ref_range"]
+        source_group_to_store = (
+            None if (name_changed or value_or_ref_changed) else existing["source_group_id"]
+        )
+
         prepared = prepare_indicator_fields(
             name=name,
             value_text=value_text,
             code=code,
             category=category,
             value_num=value_num,
-            unit=data.get("unit", existing["unit"]),
+            unit=effective_unit,
             ref_low=ref_low,
             ref_high=ref_high,
             ref_range=ref_range,
             status=explicit_status,
             measured_at=data.get("measured_at", existing["measured_at"]),
             notes=data.get("notes", existing["notes"]),
+            gender=member_gender,
+            raw_category=raw_category_to_store,
+            raw_name=raw_name_to_store,
+            raw_value_text=raw_value_to_store,
+            raw_unit=raw_unit_to_store,
+            raw_ref_range=raw_ref_to_store,
+            source_group_id=source_group_to_store,
+            allow_split=False,
+            prefer_raw=False,
+            category_override=data.get("category"),
         )
         conn.execute(
             """
             UPDATE checkup_indicators
-            SET category = ?, name = ?, canonical_name = ?, code = ?,
-                value_num = ?, value_text = ?, unit = ?, ref_low = ?, ref_high = ?,
-                ref_range = ?, status = ?, measured_at = ?, notes = ?
+            SET category = ?, name = ?, canonical_name = ?, canonical_code = ?, code = ?,
+                value_type = ?, value_num = ?, value_text = ?, unit = ?, ref_low = ?, ref_high = ?,
+                ref_range = ?, status = ?, measured_at = ?, notes = ?,
+                raw_category = ?, raw_name = ?, raw_value_text = ?, raw_unit = ?, raw_ref_range = ?,
+                source_group_id = ?
             WHERE id = ?
             """,
             (
                 prepared["category"],
                 prepared["name"],
                 prepared["canonical_name"],
+                prepared["canonical_code"],
                 prepared["code"],
+                prepared["value_type"],
                 prepared["value_num"],
                 prepared["value_text"],
                 prepared["unit"],
@@ -251,6 +351,12 @@ def update_indicator(
                 prepared["status"],
                 prepared["measured_at"],
                 prepared["notes"],
+                prepared["raw_category"],
+                prepared["raw_name"],
+                prepared["raw_value_text"],
+                prepared["raw_unit"],
+                prepared["raw_ref_range"],
+                prepared["source_group_id"],
                 indicator_id,
             ),
         )

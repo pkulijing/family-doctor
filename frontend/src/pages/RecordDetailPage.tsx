@@ -36,6 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   type AIImportMemberAction,
   type AIParseResult,
+  formatConversionHint,
   formatFileSize,
   formatIndicatorValue,
   INDICATOR_CATEGORIES,
@@ -246,8 +247,10 @@ export function RecordDetailPage() {
           ? record.indicators.map((i) => ({
               name: i.name,
               canonical_name: i.canonical_name,
+              canonical_code: i.canonical_code,
               code: i.code,
               category: i.category,
+              value_type: i.value_type,
               value_num: i.value_num,
               value_text: i.value_text,
               unit: i.unit,
@@ -257,6 +260,12 @@ export function RecordDetailPage() {
               status: i.status,
               measured_at: i.measured_at,
               notes: i.notes,
+              raw_category: i.raw_category,
+              raw_name: i.raw_name,
+              raw_value_text: i.raw_value_text,
+              raw_unit: i.raw_unit,
+              raw_ref_range: i.raw_ref_range,
+              source_group_id: i.source_group_id,
             }))
           : [];
       const merged = [...base, ...aiPreview.indicators];
@@ -641,6 +650,7 @@ export function RecordDetailPage() {
                   {record.indicators.map((ind) => {
                     const valueDisplay = formatIndicatorValue(ind.value_text, ind.unit);
                     const isLong = isLongIndicatorValue(ind.value_text, ind.unit);
+                    const convHint = formatConversionHint(ind);
                     const actionButtons = (
                       <>
                         <Badge variant={statusBadgeVariant(ind.status)} className="shrink-0">
@@ -707,6 +717,10 @@ export function RecordDetailPage() {
                           <div className="text-xs text-muted-foreground truncate">
                             {ind.category}
                             {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                            {convHint ? ` · ${convHint}` : ""}
+                            {ind.raw_name && ind.raw_name !== ind.canonical_name
+                              ? ` · 原项 ${ind.raw_name}`
+                              : ""}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">

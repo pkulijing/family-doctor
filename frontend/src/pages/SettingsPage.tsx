@@ -1,16 +1,32 @@
-import { CheckCircle2, Database, Download, Loader2, PlugZap, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Database,
+  Download,
+  Loader2,
+  PlugZap,
+  RefreshCw,
+  XCircle,
+} from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { aiApi, backupApi, healthApi, settingsApi } from "@/api/client";
+import { aiApi, backupApi, healthApi, indicatorsApi, settingsApi } from "@/api/client";
 import { type Theme, useTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { AITestResult, HealthInfo } from "@/types";
+import type { AITestResult, HealthInfo, RenormalizePreview } from "@/types";
 
 const AI_PRESETS = [
   {
@@ -68,6 +84,16 @@ export function SettingsPage() {
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<AITestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // 历史指标无损重洗
+  const renormSeqRef = useRef(0);
+  const renormApplyingRef = useRef(false);
+  const [renormOpen, setRenormOpen] = useState(false);
+  const [removeInvoiceItems, setRemoveInvoiceItems] = useState(true);
+  const [renormLoading, setRenormLoading] = useState(false);
+  const [renormApplying, setRenormApplying] = useState(false);
+  const [renormPreview, setRenormPreview] = useState<RenormalizePreview | null>(null);
+  const [renormError, setRenormError] = useState<string | null>(null);
 
   const busy = saving || testing;
 
@@ -183,6 +209,63 @@ export function SettingsPage() {
       if (mountedRef.current && actionSeqRef.current === seq) {
         setTesting(false);
       }
+    }
+  };
+
+  const loadRenormPreview = async (rmInvoice: boolean) => {
+    const seq = renormSeqRef.current + 1;
+    renormSeqRef.current = seq;
+    setRenormLoading(true);
+    setRenormError(null);
+    // 先清空旧预览，防止新预览请求失败后旧结果仍可被误确认提交
+    setRenormPreview(null);
+    try {
+      const data = await indicatorsApi.previewRenormalize(rmInvoice);
+      if (mountedRef.current && renormSeqRef.current === seq) {
+        setRenormPreview(data);
+      }
+    } catch (err) {
+      if (mountedRef.current && renormSeqRef.current === seq) {
+        setRenormError(err instanceof Error ? err.message : "预览重洗失败");
+      }
+    } finally {
+      if (mountedRef.current && renormSeqRef.current === seq) {
+        setRenormLoading(false);
+      }
+    }
+  };
+
+  const handleOpenRenormalize = () => {
+    setRenormOpen(true);
+    void loadRenormPreview(removeInvoiceItems);
+  };
+
+  const handleToggleRemoveInvoice = (checked: boolean) => {
+    setRemoveInvoiceItems(checked);
+    void loadRenormPreview(checked);
+  };
+
+  const handleApplyRenormalize = async () => {
+    if (renormApplyingRef.current || renormApplying) return;
+    renormApplyingRef.current = true;
+    setRenormApplying(true);
+    setRenormError(null);
+    try {
+      const res = await indicatorsApi.applyRenormalize(removeInvoiceItems);
+      if (!mountedRef.current) return;
+      renormSeqRef.current += 1;
+      setRenormOpen(false);
+      setRenormPreview(null);
+      setSaveMsg(
+        `历史指标重洗完成：去重指标 ${res.unique_canonical_before} → ${res.unique_canonical_after} 项，大类 ${res.unique_category_before} → ${res.unique_category_after} 类，更新 ${res.updated_count} 条、新增 ${res.inserted_count} 条、移除 ${res.deleted_count} 条。`,
+      );
+    } catch (err) {
+      if (mountedRef.current) {
+        setRenormError(err instanceof Error ? err.message : "执行重洗失败");
+      }
+    } finally {
+      renormApplyingRef.current = false;
+      if (mountedRef.current) setRenormApplying(false);
     }
   };
 
@@ -424,6 +507,10 @@ export function SettingsPage() {
                 导出 JSON 备份
               </a>
             </Button>
+            <Button variant="secondary" onClick={handleOpenRenormalize}>
+              <RefreshCw className="size-4" />
+              重新标准化历史指标
+            </Button>
           </div>
           {health && (
             <div className="rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground space-y-1">
@@ -434,6 +521,156 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* 历史指标无损重洗预览弹窗 */}
+      <Dialog
+        open={renormOpen}
+        onOpenChange={(open) => {
+          if (renormApplying) return;
+          if (!open) renormSeqRef.current += 1;
+          setRenormOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>重新标准化历史指标</DialogTitle>
+            <DialogDescription>
+              基于原始记录字段（raw_*）幂等重跑标准词典、复合拆分、单位换算与状态校验；绝不修改原始正文与附件。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+              <div className="space-y-0.5">
+                <Label htmlFor="renorm-rm-invoice" className="text-sm font-medium">
+                  同步移出误入指标表的纯发票金额项
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  收费项目、金额合计与医保结算明细仍完整保留在对应记录的正文与原发票附件中
+                </p>
+              </div>
+              <Switch
+                id="renorm-rm-invoice"
+                checked={removeInvoiceItems}
+                disabled={renormLoading || renormApplying}
+                onCheckedChange={handleToggleRemoveInvoice}
+              />
+            </div>
+
+            {renormError && (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {renormError}
+              </div>
+            )}
+
+            {renormLoading ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                正在模拟计算重洗影响…
+              </div>
+            ) : (
+              renormPreview && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-sm">
+                    <div className="rounded-lg border bg-muted/30 p-2.5">
+                      <div className="text-xs text-muted-foreground">总指标条数</div>
+                      <div className="font-semibold">
+                        {renormPreview.total_before} → {renormPreview.total_after}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border bg-muted/30 p-2.5">
+                      <div className="text-xs text-muted-foreground">去重指标名</div>
+                      <div className="font-semibold">
+                        {renormPreview.unique_canonical_before} →{" "}
+                        {renormPreview.unique_canonical_after}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border bg-muted/30 p-2.5">
+                      <div className="text-xs text-muted-foreground">检查大类</div>
+                      <div className="font-semibold">
+                        {renormPreview.unique_category_before} →{" "}
+                        {renormPreview.unique_category_after}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border bg-muted/30 p-2.5">
+                      <div className="text-xs text-muted-foreground">复合拆分项</div>
+                      <div className="font-semibold">
+                        {renormPreview.split_source_count} → {renormPreview.split_output_count}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border bg-muted/30 p-2.5">
+                      <div className="text-xs text-muted-foreground">单位换算 / 状态修正</div>
+                      <div className="font-semibold">
+                        {renormPreview.unit_converted_count} / {renormPreview.status_fixed_count}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border bg-muted/30 p-2.5">
+                      <div className="text-xs text-muted-foreground">假异常恢复 / 发票移出</div>
+                      <div className="font-semibold">
+                        {renormPreview.false_abnormal_fixed_count} /{" "}
+                        {renormPreview.invoice_items_removed}
+                      </div>
+                    </div>
+                  </div>
+
+                  {renormPreview.samples.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-muted-foreground">
+                        变更抽样（最多展示 30 条）
+                      </div>
+                      <div className="max-h-56 overflow-y-auto divide-y rounded-lg border text-xs">
+                        {renormPreview.samples.map((s) => (
+                          <div
+                            key={`${s.change_type}-${s.measured_at ?? ""}-${s.record_title ?? ""}-${s.before}-${s.after}`}
+                            className="px-3 py-2 space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                              <span className="truncate">
+                                {s.measured_at ?? ""}
+                                {s.record_title ? ` · ${s.record_title}` : ""}
+                              </span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {s.change_type}
+                              </Badge>
+                            </div>
+                            <div className="line-through text-muted-foreground/80 break-words">
+                              {s.before}
+                            </div>
+                            <div className="font-medium text-foreground break-words">{s.after}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={renormApplying}
+              onClick={() => setRenormOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              disabled={renormLoading || renormApplying || !renormPreview}
+              onClick={() => void handleApplyRenormalize()}
+            >
+              {renormApplying ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  正在应用…
+                </>
+              ) : (
+                "确认执行重洗"
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

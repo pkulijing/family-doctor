@@ -16,6 +16,7 @@ from family_doctor.schemas import IndicatorInput
 from family_doctor.services.file_storage import FileStorage
 from family_doctor.services.indicator_normalizer import (
     evaluate_indicator_status,
+    expand_and_normalize_indicator,
     normalize_indicator_name,
     parse_numeric_value,
     parse_reference_range,
@@ -61,7 +62,9 @@ def serialize_indicator(row: sqlite3.Row) -> dict[str, Any]:
         "category": row["category"],
         "name": row["name"],
         "canonical_name": row["canonical_name"],
+        "canonical_code": row["canonical_code"] if "canonical_code" in keys else None,
         "code": row["code"],
+        "value_type": (row["value_type"] if "value_type" in keys and row["value_type"] else "numeric"),
         "value_num": row["value_num"],
         "value_text": row["value_text"],
         "unit": row["unit"],
@@ -71,6 +74,12 @@ def serialize_indicator(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "measured_at": row["measured_at"],
         "notes": row["notes"],
+        "raw_category": row["raw_category"] if "raw_category" in keys else None,
+        "raw_name": row["raw_name"] if "raw_name" in keys else None,
+        "raw_value_text": row["raw_value_text"] if "raw_value_text" in keys else None,
+        "raw_unit": row["raw_unit"] if "raw_unit" in keys else None,
+        "raw_ref_range": row["raw_ref_range"] if "raw_ref_range" in keys else None,
+        "source_group_id": row["source_group_id"] if "source_group_id" in keys else None,
         "created_at": row["created_at"],
     }
 
@@ -151,14 +160,68 @@ def prepare_indicator_fields(
     status: str | None = None,
     measured_at: str | None = None,
     notes: str | None = None,
+    gender: str | None = None,
+    raw_category: str | None = None,
+    raw_name: str | None = None,
+    raw_value_text: str | None = None,
+    raw_unit: str | None = None,
+    raw_ref_range: str | None = None,
+    source_group_id: str | None = None,
+    allow_split: bool = True,
+    prefer_raw: bool = True,
+    category_override: str | None = None,
 ) -> dict[str, Any]:
+    cleaned_value_text = value_text.strip()
+    cleaned_ref_range = ref_range.strip() if ref_range and ref_range.strip() else None
+    expanded = expand_and_normalize_indicator(
+        name=name,
+        value_text=cleaned_value_text,
+        code=code,
+        category=category,
+        unit=unit,
+        ref_range=cleaned_ref_range,
+        status=status,
+        notes=notes,
+        gender=gender,
+        raw_category=raw_category,
+        raw_name=raw_name,
+        raw_value_text=raw_value_text,
+        raw_unit=raw_unit,
+        raw_ref_range=raw_ref_range,
+        source_group_id=source_group_id,
+        canonical_name_override=canonical_name_override,
+        allow_split=allow_split,
+        prefer_raw=prefer_raw,
+        category_override=category_override,
+    )
+    if expanded:
+        first = expanded[0]
+        use_converted = first.converted or len(expanded) > 1
+        resolved_num = first.value_num if (use_converted or value_num is None) else value_num
+        resolved_low = first.ref_low if (use_converted or ref_low is None) else ref_low
+        resolved_high = first.ref_high if (use_converted or ref_high is None) else ref_high
+        resolved_status = evaluate_indicator_status(
+            resolved_num,
+            first.value_text,
+            resolved_low,
+            resolved_high,
+            status if (status is not None and not use_converted) else first.status,
+            value_type=first.value_type,
+        )
+        return {
+            **first.to_dict(),
+            "value_num": resolved_num,
+            "ref_low": resolved_low,
+            "ref_high": resolved_high,
+            "status": resolved_status,
+            "measured_at": measured_at.strip() if measured_at and measured_at.strip() else None,
+        }
+
     canonical_name, normalized_code, inferred_category = normalize_indicator_name(name, code)
     if canonical_name_override and canonical_name_override.strip():
         canonical_name = canonical_name_override.strip()
-    cleaned_value_text = value_text.strip()
     resolved_num = value_num if value_num is not None else parse_numeric_value(cleaned_value_text)
-    cleaned_ref_range = ref_range.strip() if ref_range and ref_range.strip() else None
-    parsed_low, parsed_high = parse_reference_range(cleaned_ref_range)
+    parsed_low, parsed_high = parse_reference_range(cleaned_ref_range, gender=gender)
     resolved_low = ref_low if ref_low is not None else parsed_low
     resolved_high = ref_high if ref_high is not None else parsed_high
     resolved_status = evaluate_indicator_status(
@@ -168,16 +231,13 @@ def prepare_indicator_fields(
         resolved_high,
         status,
     )
-    resolved_category = (
-        (category or "").strip()
-        if category and category.strip() and category.strip() != "其他"
-        else inferred_category
-    )
     return {
-        "category": resolved_category or "其他",
+        "category": inferred_category or "其他",
         "name": name.strip(),
         "canonical_name": canonical_name,
+        "canonical_code": None,
         "code": normalized_code,
+        "value_type": "numeric" if resolved_num is not None else "text",
         "value_num": resolved_num,
         "value_text": cleaned_value_text,
         "unit": unit.strip() if unit and unit.strip() else None,
@@ -187,6 +247,12 @@ def prepare_indicator_fields(
         "status": resolved_status,
         "measured_at": measured_at.strip() if measured_at and measured_at.strip() else None,
         "notes": notes.strip() if notes and notes.strip() else None,
+        "raw_category": raw_category or category,
+        "raw_name": raw_name or name.strip(),
+        "raw_value_text": raw_value_text or cleaned_value_text,
+        "raw_unit": raw_unit if raw_unit is not None else (unit.strip() if unit and unit.strip() else None),
+        "raw_ref_range": raw_ref_range if raw_ref_range is not None else cleaned_ref_range,
+        "source_group_id": source_group_id,
     }
 
 
@@ -207,7 +273,7 @@ def fetch_record_detail(conn: Any, record_id: str) -> dict[str, Any]:
         """
         SELECT r.*, m.name AS member_name,
                (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id) AS indicator_count,
-               (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status != 'normal') AS abnormal_count
+               (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status IN ('high', 'low', 'abnormal')) AS abnormal_count
         FROM medical_records r
         JOIN members m ON m.id = r.member_id
         WHERE r.id = ?
@@ -232,6 +298,13 @@ def fetch_record_detail(conn: Any, record_id: str) -> dict[str, Any]:
     return detail
 
 
+def _get_member_gender(conn: Any, member_id: str) -> str | None:
+    row = conn.execute("SELECT gender FROM members WHERE id = ?", (member_id,)).fetchone()
+    if row is None or not row["gender"]:
+        return None
+    return str(row["gender"])
+
+
 def insert_indicators(
     conn: Any,
     *,
@@ -239,52 +312,84 @@ def insert_indicators(
     member_id: str,
     default_measured_at: str | None,
     items: Sequence[IndicatorInput | dict[str, Any]],
+    member_gender: str | None = None,
 ) -> None:
+    gender = member_gender if member_gender is not None else _get_member_gender(conn, member_id)
     for raw_item in items:
         item = (
             raw_item
             if isinstance(raw_item, IndicatorInput)
             else IndicatorInput.model_validate(raw_item)
         )
-        prepared = prepare_indicator_fields(
+        # 已携带 source_group_id 的条目来自前置拆分（ai_parser / 合并 / 详情页保留旧指标），严禁再按 raw_* 二次拆分
+        is_presplit = bool(item.source_group_id and item.source_group_id.strip())
+        expanded = expand_and_normalize_indicator(
             name=item.name,
             value_text=item.value_text,
-            canonical_name_override=item.canonical_name,
             code=item.code,
             category=item.category,
-            value_num=item.value_num,
             unit=item.unit,
-            ref_low=item.ref_low,
-            ref_high=item.ref_high,
             ref_range=item.ref_range,
             status=item.status,
-            measured_at=item.measured_at or default_measured_at,
             notes=item.notes,
+            gender=gender,
+            raw_category=item.raw_category,
+            raw_name=item.raw_name,
+            raw_value_text=item.raw_value_text,
+            raw_unit=item.raw_unit,
+            raw_ref_range=item.raw_ref_range,
+            source_group_id=item.source_group_id,
+            canonical_name_override=item.canonical_name,
+            allow_split=not is_presplit,
+            prefer_raw=not is_presplit,
         )
-        conn.execute(
-            """
-            INSERT INTO checkup_indicators (
-                id, record_id, member_id, category, name, canonical_name, code,
-                value_num, value_text, unit, ref_low, ref_high, ref_range,
-                status, measured_at, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                uuid.uuid4().hex,
-                record_id,
-                member_id,
-                prepared["category"],
-                prepared["name"],
-                prepared["canonical_name"],
-                prepared["code"],
-                prepared["value_num"],
-                prepared["value_text"],
-                prepared["unit"],
-                prepared["ref_low"],
-                prepared["ref_high"],
-                prepared["ref_range"],
-                prepared["status"],
-                prepared["measured_at"],
-                prepared["notes"],
-            ),
-        )
+        measured_at = item.measured_at.strip() if item.measured_at and item.measured_at.strip() else default_measured_at
+        for norm in expanded:
+            use_converted = norm.converted or len(expanded) > 1
+            resolved_num = norm.value_num if (use_converted or item.value_num is None) else item.value_num
+            resolved_low = norm.ref_low if (use_converted or item.ref_low is None) else item.ref_low
+            resolved_high = norm.ref_high if (use_converted or item.ref_high is None) else item.ref_high
+            resolved_status = evaluate_indicator_status(
+                resolved_num,
+                norm.value_text,
+                resolved_low,
+                resolved_high,
+                item.status if (item.status is not None and not use_converted) else norm.status,
+                value_type=norm.value_type,
+            )
+            conn.execute(
+                """
+                INSERT INTO checkup_indicators (
+                    id, record_id, member_id, category, name, canonical_name, canonical_code, code,
+                    value_type, value_num, value_text, unit, ref_low, ref_high, ref_range,
+                    status, measured_at, notes,
+                    raw_category, raw_name, raw_value_text, raw_unit, raw_ref_range, source_group_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uuid.uuid4().hex,
+                    record_id,
+                    member_id,
+                    norm.category,
+                    norm.name,
+                    norm.canonical_name,
+                    norm.canonical_code,
+                    norm.code,
+                    norm.value_type,
+                    resolved_num,
+                    norm.value_text,
+                    norm.unit,
+                    resolved_low,
+                    resolved_high,
+                    norm.ref_range,
+                    resolved_status,
+                    measured_at,
+                    norm.notes,
+                    norm.raw_category,
+                    norm.raw_name,
+                    norm.raw_value_text,
+                    norm.raw_unit,
+                    norm.raw_ref_range,
+                    norm.source_group_id,
+                ),
+            )

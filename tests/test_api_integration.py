@@ -391,3 +391,237 @@ def test_ai_import_auto_match_merge_and_needs_member(tmp_path: Path) -> None:
     assert body_d["member_action"] == "needs_selection"
     assert body_d["record"] is None
     assert {p.name for p in uploads_dir.iterdir()} == before_files
+
+
+def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> None:
+    cfg = AppConfig(data_dir=tmp_path / "renorm-data")
+    client = TestClient(create_app(cfg))
+
+    member = client.post("/api/members", json={"name": "王小明", "gender": "male"}).json()
+    member_id = member["id"]
+
+    # 直接在 DB 塞入未标准化的历史脏数据（含 -- 双连字符、尿检串台、血压复合、视力5分制、尿酸mg/dl、免做、发票金额）
+    db = client.app.state.db  # type: ignore[attr-defined]
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO medical_records (id, member_id, type, title, visit_date, tags) VALUES (?, ?, ?, ?, ?, ?)",
+            ("r-legacy", member_id, "report", "2024历史体检", "2024-05-01", json.dumps(["体检报告"])),
+        )
+        conn.execute(
+            "INSERT INTO medical_records (id, member_id, type, title, visit_date, tags) VALUES (?, ?, ?, ?, ?, ?)",
+            ("r-2025", member_id, "report", "2025最新体检", "2025-05-01", json.dumps(["体检报告"])),
+        )
+        conn.execute(
+            "INSERT INTO medical_records (id, member_id, type, title, visit_date, content, tags) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("r-inv", member_id, "diagnosis", "医疗收费票据", "2025-06-01", "诊察费 50.00元", json.dumps(["发票"], ensure_ascii=False)),
+        )
+        legacy_rows = [
+            ("i1", "r-legacy", "血常规", "血小板计数", "血小板计数 (PLT)", "PLT", 203.0, "203", "10^9/L", -350.0, 125.0, "125--350", "high", "2024-05-01"),
+            ("i2", "r-legacy", "血糖", "葡萄糖", "空腹血糖 (GLU)", "GLU", None, "norm", None, None, None, "norm", "normal", "2024-05-01"),
+            ("i3", "r-legacy", "体格检查", "血压", "血压", None, None, "125/73", "mmHg", None, None, None, "abnormal", "2024-05-01"),
+            ("i4", "r-legacy", "眼科", "左眼视力", "左眼视力", None, 4.9, "4.9", None, None, None, None, "normal", "2024-05-01"),
+            ("i5", "r-legacy", "眼科", "右眼视力", "右眼视力", None, 5.0, "5.0", None, None, None, None, "normal", "2024-05-01"),
+            ("i6", "r-2025", "眼科", "左眼矫正视力", "左眼矫正视力", None, None, "免做", None, None, None, None, "normal", "2025-05-01"),
+            ("i7", "r-legacy", "肾功能", "尿酸", "尿酸 (UA)", "UA", 4.2, "4.20", "mg/dl", 2.61, 7.19, "2.61-7.19", "normal", "2024-05-01"),
+            ("i8", "r-inv", "收费项目", "诊察费", "诊察费", None, 50.0, "50.00", "元", None, None, None, "normal", "2025-06-01"),
+        ]
+        for row in legacy_rows:
+            conn.execute(
+                """
+                INSERT INTO checkup_indicators (
+                    id, record_id, member_id, category, name, canonical_name, code,
+                    value_num, value_text, unit, ref_low, ref_high, ref_range, status, measured_at,
+                    raw_category, raw_name, raw_value_text, raw_unit, raw_ref_range
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row[0], row[1], member_id, row[2], row[3], row[4], row[5],
+                    row[6], row[7], row[8], row[9], row[10], row[11], row[12], row[13],
+                    row[2], row[3], row[7], row[8], row[11],
+                ),
+            )
+        conn.commit()
+
+    preview = client.post("/api/indicators/renormalize/preview", json={"remove_invoice_items": True}).json()
+    assert preview["false_abnormal_fixed_count"] == 1
+    assert preview["split_source_count"] == 1
+    assert preview["split_output_count"] == 2
+    assert preview["unit_converted_count"] >= 1
+    assert preview["invoice_items_removed"] == 1
+
+    applied = client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True}).json()
+    assert applied["invoice_items_removed"] == 1
+    # 移除 1 条纯发票金额项 + 替换 1 条待拆分复合血压源行
+    assert applied["deleted_count"] == 2
+    assert applied["inserted_count"] == 2
+
+    # 二次预览必须 100% 幂等（零变更）
+    second = client.post("/api/indicators/renormalize/preview", json={"remove_invoice_items": True}).json()
+    assert second["split_source_count"] == 0
+    assert second["unit_converted_count"] == 0
+    assert second["status_fixed_count"] == 0
+    assert second["canonical_changed_count"] == 0
+    assert second["category_fixed_count"] == 0
+    assert second["invoice_items_removed"] == 0
+
+    # 校验成员概览：左眼矫正视力 2025 为免做，概览仍优先回退展示 2024 的有效值 0.8
+    summary = client.get(f"/api/members/{member_id}/indicators").json()
+    assert summary["abnormal_count"] == 0
+    items_by_name = {i["canonical_name"]: i for g in summary["groups"] for i in g["items"]}
+    assert items_by_name["左眼矫正视力"]["value_num"] == 0.8
+    assert items_by_name["左眼矫正视力"]["raw_value_text"] == "4.9"
+    assert items_by_name["尿葡萄糖 (UGLU)"]["category"] == "尿常规"
+    assert items_by_name["尿酸 (UA)"]["unit"] == "μmol/L"
+    assert items_by_name["尿酸 (UA)"]["raw_unit"] == "mg/dl"
+
+    # 校验发票正文完好
+    inv_rec = client.get("/api/records/r-inv").json()
+    assert inv_rec["content"] == "诊察费 50.00元"
+    assert inv_rec["indicators"] == []
+
+    # 校验血压与矫正视力趋势接口返回关联多序列 paired_series
+    bp_trend = client.get(
+        f"/api/members/{member_id}/indicators/trend",
+        params={"name": "收缩压 (SBP)"},
+    ).json()
+    assert bp_trend["pair_group_title"] == "血压（收缩压 / 舒张压）"
+    assert len(bp_trend["paired_series"]) == 2
+    assert {s["short_label"] for s in bp_trend["paired_series"]} == {"收缩压", "舒张压"}
+
+    va_trend = client.get(
+        f"/api/members/{member_id}/indicators/trend",
+        params={"name": "左眼矫正视力"},
+    ).json()
+    assert va_trend["pair_group_title"] == "矫正视力（左眼 / 右眼）"
+    assert len(va_trend["paired_series"]) == 2
+    assert {s["short_label"] for s in va_trend["paired_series"]} == {"左眼", "右眼"}
+
+    # --- Review Round 1 契约回归验证 ---
+    # 1. PUT /api/indicators/{dbp_id} 仅改备注时，不能把舒张压篡改为收缩压
+    rec_legacy = client.get("/api/records/r-legacy").json()
+    dbp_row = next(i for i in rec_legacy["indicators"] if i["canonical_code"] == "BP_DBP")
+    upd_dbp_note = client.put(f"/api/indicators/{dbp_row['id']}", json={"notes": "复测确认"}).json()
+    assert upd_dbp_note["canonical_code"] == "BP_DBP"
+    assert upd_dbp_note["value_num"] == 73.0
+    assert upd_dbp_note["value_text"] == "73"
+
+    # 2. PUT /api/indicators/{dbp_id} 修改结果时，保持为舒张压而非退化为“血压”
+    upd_dbp_val = client.put(f"/api/indicators/{dbp_row['id']}", json={"value_text": "85"}).json()
+    assert upd_dbp_val["canonical_code"] == "BP_DBP"
+    assert upd_dbp_val["value_num"] == 85.0
+    assert upd_dbp_val["value_text"] == "85"
+
+    # 3. PUT /api/indicators/{ua_id} 按已换算展示单位（μmol/L）改结果/参考范围，不被旧 raw_unit=mg/dl 二次乘 59.48
+    ua_row = next(i for i in rec_legacy["indicators"] if i["canonical_code"] == "RENAL_UA")
+    upd_ua = client.put(f"/api/indicators/{ua_row['id']}", json={"value_text": "300"}).json()
+    assert upd_ua["unit"] == "μmol/L"
+    assert upd_ua["value_num"] == 300.0
+    upd_ua_ref = client.put(f"/api/indicators/{ua_row['id']}", json={"ref_range": "150-420"}).json()
+    assert upd_ua_ref["ref_low"] == 150.0
+    assert upd_ua_ref["ref_high"] == 420.0
+    assert upd_ua_ref["status"] == "normal"
+
+    # 4. PUT /api/indicators/{id} 改名为未知指标时不残留旧 raw_category，显式改大类会生效
+    glu_created = client.post(
+        "/api/indicators",
+        json={"record_id": "r-2025", "name": "空腹血糖", "value_text": "5.4", "category": "血糖"},
+    ).json()
+    glu_cat = client.put(f"/api/indicators/{glu_created['id']}", json={"category": "电解质与生化"}).json()
+    assert glu_cat["category"] == "电解质与生化"
+    renamed = client.put(f"/api/indicators/{glu_created['id']}", json={"name": "维生素D总量"}).json()
+    assert renamed["canonical_name"] == "维生素D总量"
+    assert renamed["category"] == "其他"
+
+    # 5. PUT /api/records/{id} 透传已拆分指标的 raw_* 与 source_group_id 不翻倍
+    bp_before = [i for i in client.get("/api/records/r-legacy").json()["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]
+    assert len(bp_before) == 2
+    reput = client.put(
+        "/api/records/r-legacy",
+        data={
+            "indicators_json": json.dumps(
+                [
+                    {
+                        "name": i["name"],
+                        "canonical_name": i["canonical_name"],
+                        "canonical_code": i["canonical_code"],
+                        "code": i["code"],
+                        "category": i["category"],
+                        "value_type": i["value_type"],
+                        "value_num": i["value_num"],
+                        "value_text": i["value_text"],
+                        "unit": i["unit"],
+                        "ref_low": i["ref_low"],
+                        "ref_high": i["ref_high"],
+                        "ref_range": i["ref_range"],
+                        "status": i["status"],
+                        "measured_at": i["measured_at"],
+                        "notes": i["notes"],
+                        "raw_category": i["raw_category"],
+                        "raw_name": i["raw_name"],
+                        "raw_value_text": i["raw_value_text"],
+                        "raw_unit": i["raw_unit"],
+                        "raw_ref_range": i["raw_ref_range"],
+                        "source_group_id": i["source_group_id"],
+                    }
+                    for i in client.get("/api/records/r-legacy").json()["indicators"]
+                ],
+                ensure_ascii=False,
+            )
+        },
+    ).json()
+    bp_after = [i for i in reput["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]
+    assert len(bp_after) == 2
+
+    # 6. POST /api/indicators 带未换算显式 value_num 时使用换算后值
+    ua_new = client.post(
+        "/api/indicators",
+        json={
+            "record_id": "r-2025",
+            "name": "尿酸",
+            "value_text": "4.20",
+            "value_num": 4.2,
+            "unit": "mg/dl",
+            "raw_unit": "mg/dl",
+            "ref_range": "2.61-7.19",
+        },
+    ).json()
+    assert ua_new["unit"] == "μmol/L"
+    assert ua_new["value_text"] == "249.8"
+    assert ua_new["value_num"] == 249.8
+    assert ua_new["status"] == "normal"
+
+    # 7. record_tags 为 JSON "null" 时 renormalize preview 不崩溃
+    with db.connect() as conn:
+        conn.execute("UPDATE medical_records SET tags = 'null' WHERE id = 'r-2025'")
+        conn.commit()
+    assert client.post("/api/indicators/renormalize/preview").status_code == 200
+
+    # 8. AI 新单据拆分出的血压经 persist_parsed_record 入库与自动合并均不翻倍
+    from family_doctor.services.batch_importer import persist_parsed_record
+    from family_doctor.services.indicator_normalizer import expand_and_normalize_indicator
+
+    bp_parsed = [x.to_dict() for x in expand_and_normalize_indicator(name="血压", value_text="132/84", unit="mmHg")]
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rec_bp, merged_bp = persist_parsed_record(
+            conn,
+            member_id=member_id,
+            parsed={"type": "report", "title": "2026血压单", "hospital": "北京测试医院", "visit_date": "2026-01-10", "indicators": bp_parsed},
+            attachments=[],
+            fallback_title="血压单",
+            merge_same_visit=True,
+        )
+        assert merged_bp is False
+        assert len([i for i in rec_bp["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]) == 2
+        # 同次就诊合并再传未拆分的血压 128/82，也只新增 2 行（总计 4 行）
+        rec_bp2, merged_bp2 = persist_parsed_record(
+            conn,
+            member_id=member_id,
+            parsed={"type": "examination", "title": "复测血压", "hospital": "北京测试医院", "visit_date": "2026-01-10", "indicators": [{"name": "血压", "value_text": "128/82", "unit": "mmHg"}]},
+            attachments=[],
+            fallback_title="复测",
+            merge_same_visit=True,
+        )
+        assert merged_bp2 is True
+        assert len([i for i in rec_bp2["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]) == 4
+        conn.commit()

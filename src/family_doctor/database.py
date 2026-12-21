@@ -151,6 +151,67 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON import_tasks(status, created_at ASC);
         """,
     ),
+    (
+        3,
+        """
+        CREATE TABLE checkup_indicators_v3 (
+            id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL REFERENCES medical_records(id) ON DELETE CASCADE,
+            member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+            category TEXT NOT NULL DEFAULT '其他',
+            name TEXT NOT NULL,
+            canonical_name TEXT NOT NULL,
+            canonical_code TEXT,
+            code TEXT,
+            value_type TEXT NOT NULL DEFAULT 'numeric'
+                CHECK (value_type IN ('numeric', 'semi_quant', 'text')),
+            value_num REAL,
+            value_text TEXT NOT NULL,
+            unit TEXT,
+            ref_low REAL,
+            ref_high REAL,
+            ref_range TEXT,
+            status TEXT NOT NULL DEFAULT 'normal'
+                CHECK (status IN ('normal', 'high', 'low', 'abnormal', 'not_done')),
+            measured_at TEXT,
+            notes TEXT,
+            raw_category TEXT,
+            raw_name TEXT,
+            raw_value_text TEXT,
+            raw_unit TEXT,
+            raw_ref_range TEXT,
+            source_group_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        INSERT INTO checkup_indicators_v3 (
+            id, record_id, member_id, category, name, canonical_name, canonical_code, code,
+            value_type, value_num, value_text, unit, ref_low, ref_high, ref_range,
+            status, measured_at, notes,
+            raw_category, raw_name, raw_value_text, raw_unit, raw_ref_range, source_group_id,
+            created_at
+        )
+        SELECT
+            id, record_id, member_id, category, name, canonical_name, NULL, code,
+            'numeric', value_num, value_text, unit, ref_low, ref_high, ref_range,
+            status, measured_at, notes,
+            category, name, value_text, unit, ref_range, NULL,
+            created_at
+        FROM checkup_indicators;
+
+        DROP TABLE checkup_indicators;
+        ALTER TABLE checkup_indicators_v3 RENAME TO checkup_indicators;
+
+        CREATE INDEX IF NOT EXISTS idx_indicators_member_canonical
+            ON checkup_indicators(member_id, canonical_name, measured_at);
+        CREATE INDEX IF NOT EXISTS idx_indicators_record
+            ON checkup_indicators(record_id);
+        CREATE INDEX IF NOT EXISTS idx_indicators_member_status
+            ON checkup_indicators(member_id, status);
+        CREATE INDEX IF NOT EXISTS idx_indicators_source_group
+            ON checkup_indicators(record_id, source_group_id);
+        """,
+    ),
 )
 
 

@@ -191,7 +191,9 @@ export function RecordFormPage() {
               category: ind.category,
               name: ind.name,
               canonical_name: ind.canonical_name,
+              canonical_code: ind.canonical_code,
               code: ind.code,
+              value_type: ind.value_type,
               value_num: ind.value_num,
               value_text: ind.value_text,
               unit: ind.unit,
@@ -201,6 +203,12 @@ export function RecordFormPage() {
               status: ind.status,
               measured_at: ind.measured_at,
               notes: ind.notes,
+              raw_category: ind.raw_category,
+              raw_name: ind.raw_name,
+              raw_value_text: ind.raw_value_text,
+              raw_unit: ind.raw_unit,
+              raw_ref_range: ind.raw_ref_range,
+              source_group_id: ind.source_group_id,
             })),
           );
           if (detail.attachments.length > 0) {

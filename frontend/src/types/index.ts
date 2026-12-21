@@ -1,5 +1,6 @@
 export type RecordType = "report" | "diagnosis" | "examination" | "prescription" | "symptom";
-export type IndicatorStatus = "normal" | "high" | "low" | "abnormal";
+export type IndicatorStatus = "normal" | "high" | "low" | "abnormal" | "not_done";
+export type IndicatorValueType = "numeric" | "semi_quant" | "text";
 export type Gender = "male" | "female";
 
 export interface Attachment {
@@ -43,7 +44,9 @@ export interface IndicatorInput {
   category?: string | null;
   name: string;
   canonical_name?: string | null;
+  canonical_code?: string | null;
   code?: string | null;
+  value_type?: IndicatorValueType | null;
   value_num?: number | null;
   value_text: string;
   unit?: string | null;
@@ -53,6 +56,12 @@ export interface IndicatorInput {
   status?: IndicatorStatus | null;
   measured_at?: string | null;
   notes?: string | null;
+  raw_category?: string | null;
+  raw_name?: string | null;
+  raw_value_text?: string | null;
+  raw_unit?: string | null;
+  raw_ref_range?: string | null;
+  source_group_id?: string | null;
 }
 
 export interface Indicator {
@@ -65,7 +74,9 @@ export interface Indicator {
   category: string;
   name: string;
   canonical_name: string;
+  canonical_code?: string | null;
   code: string | null;
+  value_type?: IndicatorValueType;
   value_num: number | null;
   value_text: string;
   unit: string | null;
@@ -75,6 +86,12 @@ export interface Indicator {
   status: IndicatorStatus;
   measured_at: string | null;
   notes: string | null;
+  raw_category?: string | null;
+  raw_name?: string | null;
+  raw_value_text?: string | null;
+  raw_unit?: string | null;
+  raw_ref_range?: string | null;
+  source_group_id?: string | null;
   created_at: string;
 }
 
@@ -98,6 +115,7 @@ export interface IndicatorTrendPoint {
   record_title: string | null;
   hospital: string | null;
   measured_at: string;
+  name?: string | null;
   value_num: number | null;
   value_text: string;
   unit: string | null;
@@ -106,15 +124,66 @@ export interface IndicatorTrendPoint {
   ref_range: string | null;
   status: IndicatorStatus;
   notes: string | null;
+  raw_name?: string | null;
+  raw_value_text?: string | null;
+  raw_unit?: string | null;
+  raw_ref_range?: string | null;
+}
+
+export interface IndicatorPairedSeries {
+  canonical_name: string;
+  canonical_code: string | null;
+  short_label: string;
+  unit: string | null;
+  points: IndicatorTrendPoint[];
 }
 
 export interface IndicatorTrend {
   member_id: string;
   canonical_name: string;
+  canonical_code?: string | null;
   code: string | null;
   category: string;
+  value_type?: IndicatorValueType;
   unit: string | null;
   points: IndicatorTrendPoint[];
+  pair_group_title?: string | null;
+  paired_series?: IndicatorPairedSeries[];
+}
+
+export interface RenormalizeSample {
+  record_title: string | null;
+  measured_at: string | null;
+  change_type: string;
+  before: string;
+  after: string;
+}
+
+export interface RenormalizePreview {
+  total_before: number;
+  total_after: number;
+  unique_canonical_before: number;
+  unique_canonical_after: number;
+  unique_category_before: number;
+  unique_category_after: number;
+  split_source_count: number;
+  split_output_count: number;
+  unit_converted_count: number;
+  status_fixed_count: number;
+  false_abnormal_fixed_count: number;
+  category_fixed_count: number;
+  canonical_changed_count: number;
+  deduped_count: number;
+  invoice_items_count: number;
+  invoice_items_removed: number;
+  samples: RenormalizeSample[];
+}
+
+export interface RenormalizeApplyResult extends RenormalizePreview {
+  inserted_count: number;
+  updated_count: number;
+  deleted_count: number;
+  unchanged_count: number;
 }
 
 export interface MedicalRecord {
@@ -309,21 +378,31 @@ export const INDICATOR_STATUS_LABELS: Record<IndicatorStatus, string> = {
   high: "偏高",
   low: "偏低",
   abnormal: "异常",
+  not_done: "未检/免做",
 };
+
+export function isAbnormalStatus(status: IndicatorStatus): boolean {
+  return status === "high" || status === "low" || status === "abnormal";
+}
 
 export const INDICATOR_CATEGORIES = [
   "体格检查",
+  "眼科检查",
   "血常规",
+  "尿常规",
   "肝功能",
   "肾功能",
   "血脂",
   "血糖",
   "甲状腺",
-  "尿常规",
   "肿瘤标志物",
-  "心血管",
-  "电解质",
+  "电解质与生化",
+  "心肌酶与心血管",
+  "凝血功能",
+  "血流变",
+  "感染与胃肠",
   "影像检查",
+  "专科查体",
   "其他",
 ] as const;
 
@@ -395,7 +474,7 @@ export function calcAge(birthday: string | null): string | null {
 
 export function statusBadgeVariant(
   status: IndicatorStatus,
-): "success" | "danger" | "info" | "warning" {
+): "success" | "danger" | "info" | "warning" | "secondary" {
   switch (status) {
     case "high":
       return "danger";
@@ -403,6 +482,8 @@ export function statusBadgeVariant(
       return "info";
     case "abnormal":
       return "warning";
+    case "not_done":
+      return "secondary";
     default:
       return "success";
   }
@@ -417,4 +498,91 @@ export function formatIndicatorValue(valueText: string, unit?: string | null): s
 export function isLongIndicatorValue(valueText: string, unit?: string | null): boolean {
   const formatted = formatIndicatorValue(valueText, unit);
   return formatted.includes("\n") || formatted.length > 16;
+}
+
+export function formatConversionHint(item: {
+  value_text: string;
+  unit?: string | null;
+  raw_value_text?: string | null;
+  raw_unit?: string | null;
+}): string | null {
+  const rawVal = item.raw_value_text?.trim();
+  if (!rawVal) return null;
+  const rawUnit = item.raw_unit?.trim() ?? "";
+  const curVal = item.value_text.trim();
+  const curUnit = item.unit?.trim() ?? "";
+  if (rawVal === curVal && rawUnit.toLowerCase() === curUnit.toLowerCase()) {
+    return null;
+  }
+  if (rawVal.includes("/") && curVal !== rawVal && !curUnit && !rawUnit) {
+    return `原：${rawVal}`;
+  }
+  if (rawUnit && rawUnit !== curUnit) {
+    return `原：${rawVal} ${rawUnit}`;
+  }
+  if (rawVal !== curVal) {
+    return `原：${rawVal}${rawUnit ? ` ${rawUnit}` : ""}`;
+  }
+  return null;
+}
+
+const HIGHLIGHT_PATTERNS: RegExp[] = [
+  /\b(?:C-?TI-?RADS|BI-?RADS|PI-?RADS|O-?RADS|LI-?RADS)\s*\d+[A-Za-z]?(?:\s*类)?/gi,
+  /\bLA\s*[A-D]\s*级/gi,
+  /\d+(?:\.\d+)?\s*(?:cm|mm)?\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:cm|mm)/gi,
+];
+
+const HIGHLIGHT_KEYWORDS = [
+  "囊性结节",
+  "实性结节",
+  "微小结节",
+  "微结节",
+  "多发结节",
+  "结节",
+  "囊肿",
+  "脂肪肝",
+  "钙化灶",
+  "钙化",
+  "斑块",
+  "息肉",
+  "错构瘤",
+  "肌瘤",
+  "胆结石",
+  "结石",
+  "反流性食管炎",
+  "返流",
+  "窦性心动过缓",
+  "窦性心动过速",
+  "ST-T改变",
+  "T波低平",
+  "动脉硬化",
+  "未见明显异常",
+  "未见异常",
+  "正常心电图",
+];
+
+export function extractClinicalHighlights(text: string): string[] {
+  const hits: string[] = [];
+  const seen = new Set<string>();
+  const add = (tok: string) => {
+    const clean = tok.trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key) || hits.length >= 6) return;
+    seen.add(key);
+    hits.push(clean);
+  };
+  for (const rx of HIGHLIGHT_PATTERNS) {
+    const matches = text.match(rx);
+    if (matches) {
+      for (const m of matches) add(m);
+    }
+  }
+  for (const kw of HIGHLIGHT_KEYWORDS) {
+    if (text.includes(kw)) {
+      // 避免“囊性结节”后再重复添加“结节”，或“未见明显异常”后再添加“未见异常”
+      const covered = [...seen].some((existing) => existing.includes(kw.toLowerCase()));
+      if (!covered) add(kw);
+    }
+  }
+  return hits;
 }

@@ -303,3 +303,83 @@ def test_department_normalization_and_matching() -> None:
     assert departments_match("呼吸内科", "呼吸内科住院部") is True
     assert departments_match("皮肤科", "口腔科") is False
     assert departments_match("检验科", "医学检验科") is False
+
+
+@pytest.mark.anyio
+async def test_parse_invoice_keeps_content_and_excludes_indicators(tmp_path: Path) -> None:
+    img = tmp_path / "invoice.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    fake_client = _FakeClient(
+        [
+            _make_response(
+                json.dumps(
+                    {
+                        "type": "diagnosis",
+                        "is_invoice": True,
+                        "title": "医疗收费票据（门诊诊察费）",
+                        "hospital": "北京大学口腔医院天竺门诊部",
+                        "visit_date": "2026-11-01",
+                        "content": "诊察费 20.00元；金额合计：20.00元",
+                        "indicators": [
+                            {
+                                "name": "诊察费",
+                                "category": "收费项目",
+                                "value_text": "20.00",
+                                "unit": "元",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        ]
+    )
+    cfg = AIRuntimeConfig(base_url="https://example.com/v1", api_key="sk-test", model="m1")
+    result = await parse_medical_files(
+        [ParseInputFile(path=img, original_name="invoice.png", kind="image", mime_type="image/png")],
+        cfg,
+        client_factory=lambda **_: fake_client,
+    )
+    assert "20.00元" in (result.content or "")
+    assert result.indicators == []
+
+
+@pytest.mark.anyio
+async def test_parse_dedupes_same_numeric_with_extra_detail(tmp_path: Path) -> None:
+    img = tmp_path / "cornea.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    fake_client = _FakeClient(
+        [
+            _make_response(
+                json.dumps(
+                    {
+                        "type": "examination",
+                        "title": "角膜地形图",
+                        "indicators": [
+                            {
+                                "name": "右眼前表面最大曲率",
+                                "category": "角膜曲率",
+                                "value_text": "47.50",
+                                "unit": "D",
+                            },
+                            {
+                                "name": "右眼前表面最大曲率",
+                                "category": "角膜曲率",
+                                "value_text": "47.50 (7.11 mm)",
+                                "unit": "D",
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        ]
+    )
+    cfg = AIRuntimeConfig(base_url="https://example.com/v1", api_key="sk-test", model="m1")
+    result = await parse_medical_files(
+        [ParseInputFile(path=img, original_name="cornea.png", kind="image", mime_type="image/png")],
+        cfg,
+        client_factory=lambda **_: fake_client,
+    )
+    assert len(result.indicators) == 1
+    assert result.indicators[0].value_text == "47.50 (7.11 mm)"

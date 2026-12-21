@@ -22,6 +22,7 @@ from family_doctor.schemas import (
     DeleteOut,
     IndicatorGroupOut,
     IndicatorOut,
+    IndicatorPairedSeriesOut,
     IndicatorTrendOut,
     IndicatorTrendPointOut,
     MedicationOut,
@@ -31,6 +32,10 @@ from family_doctor.schemas import (
     MemberUpdate,
     RecordOut,
     SymptomOut,
+)
+from family_doctor.services.indicator_catalog import (
+    PAIRED_GROUP_BY_CODE,
+    SPECS_BY_CANONICAL_CODE,
 )
 
 router = APIRouter(prefix="/api/members", tags=["members"])
@@ -54,14 +59,15 @@ def _serialize_member(conn: Any, row: Any) -> dict[str, Any]:
             SELECT i.canonical_name, i.status,
                    ROW_NUMBER() OVER (
                        PARTITION BY i.canonical_name
-                       ORDER BY COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) DESC,
+                       ORDER BY CASE WHEN i.status = 'not_done' THEN 1 ELSE 0 END ASC,
+                                COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) DESC,
                                 i.created_at DESC, i.rowid DESC
                    ) AS rn
             FROM checkup_indicators i
             JOIN medical_records r ON r.id = i.record_id
             WHERE i.member_id = ?
         )
-        SELECT COUNT(*) FROM ranked WHERE rn = 1 AND status != 'normal'
+        SELECT COUNT(*) FROM ranked WHERE rn = 1 AND status IN ('high', 'low', 'abnormal')
         """,
         (row["id"],),
     ).fetchone()[0]
@@ -205,7 +211,7 @@ def get_member_records(member_id: str, request: Request) -> list[dict[str, Any]]
             """
             SELECT r.*, m.name AS member_name,
                    (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id) AS indicator_count,
-                   (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status != 'normal') AS abnormal_count
+                   (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status IN ('high', 'low', 'abnormal')) AS abnormal_count
             FROM medical_records r
             JOIN members m ON m.id = r.member_id
             WHERE r.member_id = ?
@@ -227,7 +233,8 @@ def get_member_indicators_summary(member_id: str, request: Request) -> MemberInd
                 SELECT i.*, m.name AS member_name, r.title AS record_title, r.hospital AS hospital,
                        ROW_NUMBER() OVER (
                            PARTITION BY i.canonical_name
-                           ORDER BY COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) DESC,
+                           ORDER BY CASE WHEN i.status = 'not_done' THEN 1 ELSE 0 END ASC,
+                                    COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) DESC,
                                     i.created_at DESC, i.rowid DESC
                        ) AS rn
                 FROM checkup_indicators i
@@ -242,7 +249,7 @@ def get_member_indicators_summary(member_id: str, request: Request) -> MemberInd
         ).fetchall()
 
     latest_items = [IndicatorOut(**serialize_indicator(row)) for row in rows]
-    abnormal = [item for item in latest_items if item.status != "normal"]
+    abnormal = [item for item in latest_items if item.status in ("high", "low", "abnormal")]
     grouped: dict[str, list[IndicatorOut]] = defaultdict(list)
     for item in latest_items:
         grouped[item.category].append(item)
@@ -261,6 +268,30 @@ def get_member_indicators_summary(member_id: str, request: Request) -> MemberInd
     )
 
 
+def _row_to_trend_point(row: Any) -> IndicatorTrendPointOut:
+    keys = set(row.keys())
+    return IndicatorTrendPointOut(
+        id=row["id"],
+        record_id=row["record_id"],
+        record_title=row["record_title"],
+        hospital=row["hospital"],
+        measured_at=row["sort_date"],
+        name=row["name"] if "name" in keys else None,
+        value_num=row["value_num"],
+        value_text=row["value_text"],
+        unit=row["unit"],
+        ref_low=row["ref_low"],
+        ref_high=row["ref_high"],
+        ref_range=row["ref_range"],
+        status=row["status"],
+        notes=row["notes"],
+        raw_name=row["raw_name"] if "raw_name" in keys else None,
+        raw_value_text=row["raw_value_text"] if "raw_value_text" in keys else None,
+        raw_unit=row["raw_unit"] if "raw_unit" in keys else None,
+        raw_ref_range=row["raw_ref_range"] if "raw_ref_range" in keys else None,
+    )
+
+
 @router.get("/{member_id}/indicators/trend", response_model=IndicatorTrendOut)
 def get_member_indicator_trend(
     member_id: str,
@@ -269,6 +300,7 @@ def get_member_indicator_trend(
 ) -> IndicatorTrendOut:
     db = get_db(request)
     with db.connect() as conn:
+        conn.execute("BEGIN")
         _fetch_member_row(conn, member_id)
         rows = conn.execute(
             """
@@ -282,42 +314,75 @@ def get_member_indicator_trend(
             (member_id, name.strip(), name.strip()),
         ).fetchall()
 
-    if not rows:
-        return IndicatorTrendOut(
-            member_id=member_id,
-            canonical_name=name.strip(),
-            code=None,
-            category="其他",
-            unit=None,
-            points=[],
+        if not rows:
+            conn.commit()
+            return IndicatorTrendOut(
+                member_id=member_id,
+                canonical_name=name.strip(),
+                canonical_code=None,
+                code=None,
+                category="其他",
+                value_type="numeric",
+                unit=None,
+                points=[],
+            )
+
+        latest = rows[-1]
+        points = [_row_to_trend_point(row) for row in rows]
+        canonical_code = latest["canonical_code"] if "canonical_code" in set(latest.keys()) else None
+        value_type = (
+            latest["value_type"]
+            if ("value_type" in set(latest.keys()) and latest["value_type"])
+            else "numeric"
         )
 
-    latest = rows[-1]
-    points = [
-        IndicatorTrendPointOut(
-            id=row["id"],
-            record_id=row["record_id"],
-            record_title=row["record_title"],
-            hospital=row["hospital"],
-            measured_at=row["sort_date"],
-            value_num=row["value_num"],
-            value_text=row["value_text"],
-            unit=row["unit"],
-            ref_low=row["ref_low"],
-            ref_high=row["ref_high"],
-            ref_range=row["ref_range"],
-            status=row["status"],
-            notes=row["notes"],
-        )
-        for row in rows
-    ]
+        pair_group_title: str | None = None
+        paired_series: list[IndicatorPairedSeriesOut] = []
+        group = PAIRED_GROUP_BY_CODE.get(canonical_code) if canonical_code else None
+        if group is not None:
+            series_candidates: list[IndicatorPairedSeriesOut] = []
+            for member_spec in group.members:
+                spec = SPECS_BY_CANONICAL_CODE.get(member_spec.canonical_code)
+                if spec is None:
+                    continue
+                p_rows = conn.execute(
+                    """
+                    SELECT i.*, r.title AS record_title, r.hospital AS hospital,
+                           COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) AS sort_date
+                    FROM checkup_indicators i
+                    JOIN medical_records r ON r.id = i.record_id
+                    WHERE i.member_id = ? AND (i.canonical_code = ? OR i.canonical_name = ?)
+                    ORDER BY sort_date ASC, i.created_at ASC, i.rowid ASC
+                    """,
+                    (member_id, spec.canonical_code, spec.canonical_name),
+                ).fetchall()
+                p_points = [_row_to_trend_point(r) for r in p_rows]
+                if any(pt.value_num is not None for pt in p_points):
+                    series_candidates.append(
+                        IndicatorPairedSeriesOut(
+                            canonical_name=spec.canonical_name,
+                            canonical_code=spec.canonical_code,
+                            short_label=member_spec.short_label,
+                            unit=p_points[-1].unit or spec.standard_unit,
+                            points=p_points,
+                        )
+                    )
+            if len(series_candidates) >= 2:
+                pair_group_title = group.title
+                paired_series = series_candidates
+        conn.commit()
+
     return IndicatorTrendOut(
         member_id=member_id,
         canonical_name=latest["canonical_name"],
+        canonical_code=canonical_code,
         code=latest["code"],
         category=latest["category"],
+        value_type=value_type,
         unit=latest["unit"],
         points=points,
+        pair_group_title=pair_group_title,
+        paired_series=paired_series,
     )
 
 

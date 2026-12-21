@@ -20,6 +20,8 @@ import type {
   MemberIndicatorsSummary,
   MemberPayload,
   RecordType,
+  RenormalizeApplyResult,
+  RenormalizePreview,
   SymptomLog,
 } from "@/types";
 
@@ -166,6 +168,17 @@ export const indicatorsApi = {
     }),
   delete: (id: string) =>
     request<{ deleted: boolean }>(`/indicators/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  previewRenormalize: (removeInvoiceItems = true) =>
+    request<RenormalizePreview>("/indicators/renormalize/preview", {
+      method: "POST",
+      body: JSON.stringify({ remove_invoice_items: removeInvoiceItems }),
+    }),
+  applyRenormalize: (removeInvoiceItems = true) =>
+    request<RenormalizeApplyResult>("/indicators/renormalize/apply", {
+      method: "POST",
+      body: JSON.stringify({ remove_invoice_items: removeInvoiceItems }),
+      timeoutMs: 60000,
+    }),
 };
 
 export const symptomsApi = {

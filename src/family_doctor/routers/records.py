@@ -139,7 +139,7 @@ def list_records(
     sql = f"""
         SELECT r.*, m.name AS member_name,
                (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id) AS indicator_count,
-               (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status != 'normal') AS abnormal_count
+               (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status IN ('high', 'low', 'abnormal')) AS abnormal_count
         FROM medical_records r
         JOIN members m ON m.id = r.member_id
         {where_sql}

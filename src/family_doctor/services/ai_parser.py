@@ -18,10 +18,9 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from family_doctor.services.indicator_normalizer import (
-    evaluate_indicator_status,
-    normalize_indicator_name,
-    parse_numeric_value,
-    parse_reference_range,
+    NormalizedIndicator,
+    expand_and_normalize_indicator,
+    is_invoice_like_indicator,
 )
 from family_doctor.services.pdf_service import PdfProcessingError, extract_pdf_content
 
@@ -99,11 +98,14 @@ _SYSTEM_PROMPT = (
     "- 门诊/住院病历、诊断证明：type 填 diagnosis\n"
     "- 检验/化验/影像检查报告：type 填 examination\n"
     "- 处方笺/药单：type 填 prescription，并在 content 中完整列出药名、规格与用法用量\n"
-    "- 医疗收费票据/发票：type 可填 diagnosis 或 examination，务必提取 patient_name、hospital、visit_date、department，"
-    'title 标注"医疗收费票据"，content 记明收费项目与金额，以便合并到当次就诊。\n'
+    "- 医疗收费票据/发票：type 填 diagnosis，is_invoice 填 true，务必提取 patient_name、hospital、visit_date、department，"
+    'title 标注"医疗收费票据"，content 完整记明收费项目、金额与医保结算明细，以便合并到当次就诊；'
+    "indicators 必须输出空数组 []，严禁把费用金额或医保结算条目放进 indicators。\n"
+    "- 病历中的既往史、个人史、家族史请写入 content，不要写入 indicators。\n"
     "仅输出一个合法 JSON 对象，字段如下：\n"
     "{\n"
     '  "type": "report | diagnosis | examination | prescription | symptom",\n'
+    '  "is_invoice": false,\n'
     '  "patient_name": "受检者或患者真实姓名（如报告中出现，注意区分受检者姓名与医生/主检医师姓名；未出现则填 null）",\n'
     '  "patient_gender": "male | female（仅在报告明确标注受检者性别时填写，否则填 null）",\n'
     '  "title": "简要标题，如 2026年度体检报告 / 呼吸内科门诊病历 / 医疗收费票据",\n'
@@ -115,13 +117,13 @@ _SYSTEM_PROMPT = (
     '  "content": "关键诊疗信息、检查结论、处方用药或收费明细",\n'
     '  "indicators": [\n'
     "    {\n"
-    '      "name": "指标名称",\n'
+    '      "name": "报告原始指标名称（血压可保留 120/80 或拆为收缩压/舒张压；视力请注明左/右与裸眼/矫正）",\n'
     '      "code": "英文缩写（可选）",\n'
-    '      "category": "检查大类（可选）",\n'
-    '      "value_text": "原始结果文本，如 5.4 或 阴性",\n'
-    '      "unit": "单位（可选）",\n'
+    '      "category": "报告原文所属检查大类/表头，如 血常规 / 尿常规 / 尿镜检 / 眼科 / 血流变 / 甲状腺超声（重要，用于区分尿检与血检）",\n'
+    '      "value_text": "原始结果文本，如 5.4 或 阴性 或 120/80",\n'
+    '      "unit": "原始单位（可选）",\n'
     '      "ref_range": "参考范围原文，如 3.9-6.1 或 <5.2（可选）",\n'
-    '      "status": "normal | high | low | abnormal（可选）",\n'
+    '      "status": "normal | high | low | abnormal | not_done（未检/免做填 not_done）",\n'
     '      "notes": "异常说明（可选）"\n'
     "    }\n"
     "  ]\n"
@@ -311,6 +313,7 @@ class _RawParsePayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     type: str | None = None
+    is_invoice: bool | None = None
     patient_name: str | None = None
     patient_gender: str | None = None
     title: str | None = None
@@ -353,7 +356,9 @@ class ParsedIndicator:
     category: str
     name: str
     canonical_name: str
+    canonical_code: str | None
     code: str | None
+    value_type: str
     value_num: float | None
     value_text: str
     unit: str | None
@@ -362,13 +367,21 @@ class ParsedIndicator:
     ref_range: str | None
     status: str
     notes: str | None = None
+    raw_category: str | None = None
+    raw_name: str | None = None
+    raw_value_text: str | None = None
+    raw_unit: str | None = None
+    raw_ref_range: str | None = None
+    source_group_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "category": self.category,
             "name": self.name,
             "canonical_name": self.canonical_name,
+            "canonical_code": self.canonical_code,
             "code": self.code,
+            "value_type": self.value_type,
             "value_num": self.value_num,
             "value_text": self.value_text,
             "unit": self.unit,
@@ -377,6 +390,12 @@ class ParsedIndicator:
             "ref_range": self.ref_range,
             "status": self.status,
             "notes": self.notes,
+            "raw_category": self.raw_category,
+            "raw_name": self.raw_name,
+            "raw_value_text": self.raw_value_text,
+            "raw_unit": self.raw_unit,
+            "raw_ref_range": self.raw_ref_range,
+            "source_group_id": self.source_group_id,
         }
 
 
@@ -496,37 +515,83 @@ def _default_client_factory(
     )
 
 
-def _normalize_raw_indicator(raw: _RawIndicator) -> ParsedIndicator | None:
-    raw_name = raw.name.strip()[:200]
-    if not raw_name:
-        return None
-    val_text = str(raw.value_text).strip()[:2000]
-    canonical_name, normalized_code, inferred_category = normalize_indicator_name(
-        raw_name, raw.code
+_INVOICE_KEYWORDS_RE = re.compile(r"(?:收费票据|医疗收费|发票|收据|收费凭证|门诊收费)")
+_PRIMARY_NUM_PREFIX_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)")
+
+
+def _payload_is_invoice(payload: _RawParsePayload) -> bool:
+    if payload.is_invoice is True:
+        return True
+    haystack = f"{payload.title or ''} {payload.content or ''}"
+    if not _INVOICE_KEYWORDS_RE.search(haystack):
+        return False
+    if not payload.indicators:
+        return True
+    return all(
+        is_invoice_like_indicator(
+            category=ind.category,
+            name=ind.name,
+            unit=ind.unit,
+        )
+        for ind in payload.indicators
     )
-    value_num = parse_numeric_value(val_text)
-    ref_range = raw.ref_range.strip() if raw.ref_range and raw.ref_range.strip() else None
-    ref_low, ref_high = parse_reference_range(ref_range)
-    status = evaluate_indicator_status(value_num, val_text, ref_low, ref_high, raw.status)
-    category = (
-        inferred_category
-        if inferred_category != "其他"
-        else (raw.category or "其他").strip() or "其他"
-    )
+
+
+def _to_parsed_indicator(item: NormalizedIndicator) -> ParsedIndicator:
     return ParsedIndicator(
-        category=category,
-        name=raw_name,
-        canonical_name=canonical_name,
-        code=normalized_code,
-        value_num=value_num,
-        value_text=val_text,
-        unit=raw.unit.strip() if raw.unit and raw.unit.strip() else None,
-        ref_low=ref_low,
-        ref_high=ref_high,
-        ref_range=ref_range,
-        status=status,
-        notes=raw.notes.strip() if raw.notes and raw.notes.strip() else None,
+        category=item.category,
+        name=item.name,
+        canonical_name=item.canonical_name,
+        canonical_code=item.canonical_code,
+        code=item.code,
+        value_type=item.value_type,
+        value_num=item.value_num,
+        value_text=item.value_text,
+        unit=item.unit,
+        ref_low=item.ref_low,
+        ref_high=item.ref_high,
+        ref_range=item.ref_range,
+        status=item.status,
+        notes=item.notes,
+        raw_category=item.raw_category,
+        raw_name=item.raw_name,
+        raw_value_text=item.raw_value_text,
+        raw_unit=item.raw_unit,
+        raw_ref_range=item.raw_ref_range,
+        source_group_id=item.source_group_id,
     )
+
+
+def _indicator_dedupe_key(ind: ParsedIndicator) -> tuple[str, str, str]:
+    """同记录去重键：若数值部分相同（如 '47.50' 与 '47.50 (7.11 mm)'），视为同一条并保留更完整项。"""
+    unit_key = (ind.unit or "").strip().lower()
+    if ind.value_num is not None:
+        return (ind.canonical_name.lower(), f"num:{ind.value_num:g}", unit_key)
+    m = _PRIMARY_NUM_PREFIX_RE.match(ind.value_text)
+    if m and (
+        "(" in ind.value_text
+        or "（" in ind.value_text
+        or "@" in ind.value_text
+    ):
+        try:
+            return (ind.canonical_name.lower(), f"num:{float(m.group(1)):g}", unit_key)
+        except ValueError:
+            pass
+    return (ind.canonical_name.lower(), ind.value_text.strip().lower(), unit_key)
+
+
+def _is_richer_indicator(candidate: ParsedIndicator, existing: ParsedIndicator) -> bool:
+    cand_score = (
+        1 if candidate.ref_range else 0,
+        len(candidate.value_text or ""),
+        1 if candidate.notes else 0,
+    )
+    exist_score = (
+        1 if existing.ref_range else 0,
+        len(existing.value_text or ""),
+        1 if existing.notes else 0,
+    )
+    return cand_score > exist_score
 
 
 def _merge_payload(
@@ -563,23 +628,40 @@ def _merge_payload(
         if cleaned and not getattr(target, field_name):
             setattr(target, field_name, cleaned)
 
+    is_inv = _payload_is_invoice(payload)
+    if is_inv:
+        # 发票/收费票据的费用明细已完整写入 content，不生成临床指标
+        return type_locked
+
     for raw_ind in payload.indicators:
-        normalized = _normalize_raw_indicator(raw_ind)
-        if normalized is None:
+        if is_invoice_like_indicator(
+            category=raw_ind.category,
+            name=raw_ind.name,
+            unit=raw_ind.unit,
+        ):
             continue
-        dedupe_key = (
-            normalized.canonical_name.lower(),
-            normalized.value_text.lower(),
-            (normalized.unit or "").lower(),
+        expanded = expand_and_normalize_indicator(
+            name=raw_ind.name,
+            code=raw_ind.code,
+            category=raw_ind.category,
+            value_text=str(raw_ind.value_text),
+            unit=raw_ind.unit,
+            ref_range=raw_ind.ref_range,
+            status=raw_ind.status,
+            notes=raw_ind.notes,
+            gender=target.patient_gender,
         )
-        if dedupe_key in seen_keys:
-            existing_idx = seen_keys[dedupe_key]
-            existing = target.indicators[existing_idx]
-            if not existing.ref_range and normalized.ref_range:
-                target.indicators[existing_idx] = normalized
-            continue
-        seen_keys[dedupe_key] = len(target.indicators)
-        target.indicators.append(normalized)
+        for item in expanded:
+            normalized = _to_parsed_indicator(item)
+            dedupe_key = _indicator_dedupe_key(normalized)
+            if dedupe_key in seen_keys:
+                existing_idx = seen_keys[dedupe_key]
+                existing = target.indicators[existing_idx]
+                if _is_richer_indicator(normalized, existing):
+                    target.indicators[existing_idx] = normalized
+                continue
+            seen_keys[dedupe_key] = len(target.indicators)
+            target.indicators.append(normalized)
     return type_locked
 
 

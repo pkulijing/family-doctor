@@ -87,10 +87,15 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     onChange={(e) =>
                       updateItem(item._key, {
                         name: e.target.value,
-                        // 源名称变更时清理旧归并缓存，交由后端重新匹配标准名与分类
+                        // 源名称变更时清理旧归并缓存与 raw_*，交由后端按当前表单值重新匹配
                         canonical_name: undefined,
+                        canonical_code: undefined,
                         code: undefined,
                         category: undefined,
+                        value_type: undefined,
+                        raw_name: undefined,
+                        raw_category: undefined,
+                        source_group_id: undefined,
                       })
                     }
                   />
@@ -108,6 +113,11 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                         value_text: e.target.value,
                         value_num: undefined,
                         status: undefined,
+                        // 清空 raw_value_text/raw_unit/raw_ref_range/source_group_id，避免已换算或已拆分行被旧 raw_* 覆盖或二次换算
+                        raw_value_text: undefined,
+                        raw_unit: undefined,
+                        raw_ref_range: undefined,
+                        source_group_id: undefined,
                       })
                     }
                   />
@@ -120,7 +130,16 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     id={`ind-unit-${item._key}`}
                     placeholder="如：mmol/L"
                     value={item.unit ?? ""}
-                    onChange={(e) => updateItem(item._key, { unit: e.target.value })}
+                    onChange={(e) =>
+                      updateItem(item._key, {
+                        unit: e.target.value,
+                        value_num: undefined,
+                        status: undefined,
+                        raw_unit: undefined,
+                        raw_value_text: undefined,
+                        raw_ref_range: undefined,
+                      })
+                    }
                   />
                 </div>
               </div>
@@ -139,6 +158,9 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                         ref_low: undefined,
                         ref_high: undefined,
                         status: undefined,
+                        raw_ref_range: undefined,
+                        raw_unit: undefined,
+                        raw_value_text: undefined,
                       })
                     }
                   />
@@ -153,6 +175,7 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     onChange={(e) =>
                       updateItem(item._key, {
                         category: e.target.value || undefined,
+                        raw_category: undefined,
                       })
                     }
                     className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm"
