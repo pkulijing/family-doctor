@@ -64,7 +64,9 @@ def serialize_indicator(row: sqlite3.Row) -> dict[str, Any]:
         "canonical_name": row["canonical_name"],
         "canonical_code": row["canonical_code"] if "canonical_code" in keys else None,
         "code": row["code"],
-        "value_type": (row["value_type"] if "value_type" in keys and row["value_type"] else "numeric"),
+        "value_type": (
+            row["value_type"] if "value_type" in keys and row["value_type"] else "numeric"
+        ),
         "value_num": row["value_num"],
         "value_text": row["value_text"],
         "unit": row["unit"],
@@ -250,7 +252,9 @@ def prepare_indicator_fields(
         "raw_category": raw_category or category,
         "raw_name": raw_name or name.strip(),
         "raw_value_text": raw_value_text or cleaned_value_text,
-        "raw_unit": raw_unit if raw_unit is not None else (unit.strip() if unit and unit.strip() else None),
+        "raw_unit": raw_unit
+        if raw_unit is not None
+        else (unit.strip() if unit and unit.strip() else None),
         "raw_ref_range": raw_ref_range if raw_ref_range is not None else cleaned_ref_range,
         "source_group_id": source_group_id,
     }
@@ -343,12 +347,20 @@ def insert_indicators(
             allow_split=not is_presplit,
             prefer_raw=not is_presplit,
         )
-        measured_at = item.measured_at.strip() if item.measured_at and item.measured_at.strip() else default_measured_at
+        measured_at = (
+            item.measured_at.strip()
+            if item.measured_at and item.measured_at.strip()
+            else default_measured_at
+        )
         for norm in expanded:
             use_converted = norm.converted or len(expanded) > 1
-            resolved_num = norm.value_num if (use_converted or item.value_num is None) else item.value_num
+            resolved_num = (
+                norm.value_num if (use_converted or item.value_num is None) else item.value_num
+            )
             resolved_low = norm.ref_low if (use_converted or item.ref_low is None) else item.ref_low
-            resolved_high = norm.ref_high if (use_converted or item.ref_high is None) else item.ref_high
+            resolved_high = (
+                norm.ref_high if (use_converted or item.ref_high is None) else item.ref_high
+            )
             resolved_status = evaluate_indicator_status(
                 resolved_num,
                 norm.value_text,

@@ -275,7 +275,10 @@ def update_indicator(
         ).fetchone()
         member_gender = member_row["gender"] if member_row else None
 
-        value_or_ref_changed = any(k in data for k in ("value_text", "value_num", "ref_range", "ref_low", "ref_high", "unit"))
+        value_or_ref_changed = any(
+            k in data
+            for k in ("value_text", "value_num", "ref_range", "ref_low", "ref_high", "unit")
+        )
         was_unit_converted = bool(
             existing["raw_unit"]
             and existing["unit"]

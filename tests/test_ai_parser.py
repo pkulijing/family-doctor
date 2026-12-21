@@ -336,7 +336,11 @@ async def test_parse_invoice_keeps_content_and_excludes_indicators(tmp_path: Pat
     )
     cfg = AIRuntimeConfig(base_url="https://example.com/v1", api_key="sk-test", model="m1")
     result = await parse_medical_files(
-        [ParseInputFile(path=img, original_name="invoice.png", kind="image", mime_type="image/png")],
+        [
+            ParseInputFile(
+                path=img, original_name="invoice.png", kind="image", mime_type="image/png"
+            )
+        ],
         cfg,
         client_factory=lambda **_: fake_client,
     )

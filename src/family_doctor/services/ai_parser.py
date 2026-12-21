@@ -568,11 +568,7 @@ def _indicator_dedupe_key(ind: ParsedIndicator) -> tuple[str, str, str]:
     if ind.value_num is not None:
         return (ind.canonical_name.lower(), f"num:{ind.value_num:g}", unit_key)
     m = _PRIMARY_NUM_PREFIX_RE.match(ind.value_text)
-    if m and (
-        "(" in ind.value_text
-        or "（" in ind.value_text
-        or "@" in ind.value_text
-    ):
+    if m and ("(" in ind.value_text or "（" in ind.value_text or "@" in ind.value_text):
         try:
             return (ind.canonical_name.lower(), f"num:{float(m.group(1)):g}", unit_key)
         except ValueError:

@@ -76,7 +76,9 @@ _PRESERVED_PAREN_WORDS = frozenset(
         "心电图",
     }
 )
-_CJK_ASCII_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])\s+(?=[\u4e00-\u9fff])")
+_CJK_ASCII_SPACE_RE = re.compile(
+    r"(?<=[\u4e00-\u9fff])\s+(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])\s+(?=[\u4e00-\u9fff])"
+)
 _CJK_CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
 _EXAM_SUMMARY_RE = re.compile(r"^(?:外科|内科)(?:\([^)]*\))?(?:查体|检查)")
 _QUALITATIVE_URINE_TOKENS = frozenset(
@@ -113,8 +115,13 @@ _BLOOD_CONCENTRATION_UNIT_RE = re.compile(
 )
 _HPF_OR_LPF_UNIT_RE = re.compile(r"(?:/hp|/lp|cell/hp|cast/lp|个/hp|个/lp)", re.IGNORECASE)
 
-_BP_NAME_RE = re.compile(r"^(?:血压|收缩压\s*/\s*舒张压|舒张压\s*/\s*收缩压|bp)(?:\s*\([左右]臂?\)|\s*[左右])?$", re.IGNORECASE)
-_BP_VALUE_RE = re.compile(r"^\s*(\d{2,3}(?:\.\d+)?)\s*/\s*(\d{2,3}(?:\.\d+)?)(?:\s*mmhg)?\s*$", re.IGNORECASE)
+_BP_NAME_RE = re.compile(
+    r"^(?:血压|收缩压\s*/\s*舒张压|舒张压\s*/\s*收缩压|bp)(?:\s*\([左右]臂?\)|\s*[左右])?$",
+    re.IGNORECASE,
+)
+_BP_VALUE_RE = re.compile(
+    r"^\s*(\d{2,3}(?:\.\d+)?)\s*/\s*(\d{2,3}(?:\.\d+)?)(?:\s*mmhg)?\s*$", re.IGNORECASE
+)
 _BP_REF_RE = re.compile(
     r"^\s*(\d{2,3}(?:\.\d+)?\s*(?:--?|—|–|~|～|至)\s*\d{2,3}(?:\.\d+)?|[<>≤≥＜＞]\s*\d{2,3}(?:\.\d+)?)\s*/\s*"
     r"(\d{2,3}(?:\.\d+)?\s*(?:--?|—|–|~|～|至)\s*\d{2,3}(?:\.\d+)?|[<>≤≥＜＞]\s*\d{2,3}(?:\.\d+)?)\s*$"
@@ -258,22 +265,163 @@ for _spec in _INDICATOR_SPECS:
         _SPEC_BY_COMPACT_NAME.setdefault(_compact_key(_alias), _spec)
 
 _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("眼科检查", ("眼压", "视力", "角膜", "前房", "眼底", "裂隙灯", "瞳孔", "色觉", "辨色", "晶状体", "杯盘比")),
-    ("血流变", ("血流变", "血粘度", "全血粘度", "血浆粘度", "聚集指数", "刚性指数", "变形指数", "血沉方程")),
+    (
+        "眼科检查",
+        (
+            "眼压",
+            "视力",
+            "角膜",
+            "前房",
+            "眼底",
+            "裂隙灯",
+            "瞳孔",
+            "色觉",
+            "辨色",
+            "晶状体",
+            "杯盘比",
+        ),
+    ),
+    (
+        "血流变",
+        (
+            "血流变",
+            "血粘度",
+            "全血粘度",
+            "血浆粘度",
+            "聚集指数",
+            "刚性指数",
+            "变形指数",
+            "血沉方程",
+        ),
+    ),
     ("凝血功能", ("凝血酶", "凝血活酶", "纤维蛋白原", "国际标准化比值", "aptt", "inr", "d-二聚体")),
-    ("尿常规", ("尿蛋白", "尿潜血", "尿隐血", "尿糖", "尿比重", "尿酸碱", "尿胆原", "尿胆红素", "尿酮体", "亚硝酸盐", "尿液", "尿镜检", "尿白细胞", "尿红细胞", "管型")),
-    ("感染与胃肠", ("呼气试验", "幽门螺杆菌", "乙肝", "丙肝", "丙型肝炎", "梅毒", "hiv", "免疫缺陷", "胃蛋白酶原", "类风湿", "抗链", "便隐血", "便常规")),
+    (
+        "尿常规",
+        (
+            "尿蛋白",
+            "尿潜血",
+            "尿隐血",
+            "尿糖",
+            "尿比重",
+            "尿酸碱",
+            "尿胆原",
+            "尿胆红素",
+            "尿酮体",
+            "亚硝酸盐",
+            "尿液",
+            "尿镜检",
+            "尿白细胞",
+            "尿红细胞",
+            "管型",
+        ),
+    ),
+    (
+        "感染与胃肠",
+        (
+            "呼气试验",
+            "幽门螺杆菌",
+            "乙肝",
+            "丙肝",
+            "丙型肝炎",
+            "梅毒",
+            "hiv",
+            "免疫缺陷",
+            "胃蛋白酶原",
+            "类风湿",
+            "抗链",
+            "便隐血",
+            "便常规",
+        ),
+    ),
     ("甲状腺", ("甲状腺", "tsh", "ft3", "ft4", "tpo", "tt3", "tt4")),
-    ("血常规", ("白细胞", "红细胞", "血红蛋白", "血小板", "中性粒", "淋巴细胞", "单核细胞", "嗜酸", "嗜碱", "crp", "血沉")),
-    ("肝功能", ("转氨酶", "氨基转移酶", "胆红素", "白蛋白", "球蛋白", "碱性磷酸酶", "胆碱酯酶", "白球比")),
+    (
+        "血常规",
+        (
+            "白细胞",
+            "红细胞",
+            "血红蛋白",
+            "血小板",
+            "中性粒",
+            "淋巴细胞",
+            "单核细胞",
+            "嗜酸",
+            "嗜碱",
+            "crp",
+            "血沉",
+        ),
+    ),
+    (
+        "肝功能",
+        ("转氨酶", "氨基转移酶", "胆红素", "白蛋白", "球蛋白", "碱性磷酸酶", "胆碱酯酶", "白球比"),
+    ),
     ("肾功能", ("肌酐", "尿素氮", "血清尿素", "尿酸", "肾小球", "胱抑素")),
     ("血脂", ("胆固醇", "甘油三酯", "甘油三脂", "脂蛋白", "血脂")),
     ("血糖", ("血糖", "葡萄糖", "糖化", "胰岛素")),
-    ("肿瘤标志物", ("甲胎蛋白", "癌胚抗原", "糖类抗原", "糖基类抗原", "前列腺特异性抗原", "鳞癌", "鳞状细胞癌", "烯醇化酶", "psa", "afp", "cea", "nse", "scc", "cyfra")),
-    ("心肌酶与心血管", ("心电图", "肌酸激酶", "乳酸脱氢酶", "同型半胱氨酸", "肌钙蛋白", "bnp", "pr间期", "qt间期", "qrs", "电轴", "rv5", "sv1", "颈动脉内-中膜")),
-    ("影像检查", ("b超", "彩超", "超声", "ct", "mri", "核磁", "x光", "x线", "胸片", "dr", "胃镜", "肠镜", "骨密度", "多普勒", "心动图")),
-    ("电解质与生化", ("血钾", "血钠", "血钙", "血氯", "血磷", "血镁", "血清钾", "血清钠", "血清钙", "血清镁")),
-    ("体格检查", ("身高", "体重", "bmi", "腰围", "臀围", "血压", "收缩压", "舒张压", "心率", "脉搏", "体温")),
+    (
+        "肿瘤标志物",
+        (
+            "甲胎蛋白",
+            "癌胚抗原",
+            "糖类抗原",
+            "糖基类抗原",
+            "前列腺特异性抗原",
+            "鳞癌",
+            "鳞状细胞癌",
+            "烯醇化酶",
+            "psa",
+            "afp",
+            "cea",
+            "nse",
+            "scc",
+            "cyfra",
+        ),
+    ),
+    (
+        "心肌酶与心血管",
+        (
+            "心电图",
+            "肌酸激酶",
+            "乳酸脱氢酶",
+            "同型半胱氨酸",
+            "肌钙蛋白",
+            "bnp",
+            "pr间期",
+            "qt间期",
+            "qrs",
+            "电轴",
+            "rv5",
+            "sv1",
+            "颈动脉内-中膜",
+        ),
+    ),
+    (
+        "影像检查",
+        (
+            "b超",
+            "彩超",
+            "超声",
+            "ct",
+            "mri",
+            "核磁",
+            "x光",
+            "x线",
+            "胸片",
+            "dr",
+            "胃镜",
+            "肠镜",
+            "骨密度",
+            "多普勒",
+            "心动图",
+        ),
+    ),
+    (
+        "电解质与生化",
+        ("血钾", "血钠", "血钙", "血氯", "血磷", "血镁", "血清钾", "血清钠", "血清钙", "血清镁"),
+    ),
+    (
+        "体格检查",
+        ("身高", "体重", "bmi", "腰围", "臀围", "血压", "收缩压", "舒张压", "心率", "脉搏", "体温"),
+    ),
     ("专科查体", ("查体", "触诊", "叩诊", "听诊", "心律", "心音", "肺部", "浅表淋巴结")),
 )
 
@@ -303,7 +451,10 @@ def infer_category(name: str, code: str | None = None) -> str:
         return "感染与胃肠"
     if _EXAM_SUMMARY_RE.match(_clean_name_for_match(name)):
         return "专科查体"
-    if any(tok in combined for tok in ("超声", "彩超", "ct", "核磁", "mri", "x光", "x线", "胃镜", "肠镜")):
+    if any(
+        tok in combined
+        for tok in ("超声", "彩超", "ct", "核磁", "mri", "x光", "x线", "胃镜", "肠镜")
+    ):
         return "影像检查"
     for category, keywords in _CATEGORY_KEYWORDS:
         if any(kw in combined for kw in keywords):
@@ -315,12 +466,7 @@ def normalize_unit(unit: str | None, *, canonical_code: str | None = None) -> st
     """清洗单位异形（Unicode µ/μ、OCR 错别字 μmoI/L、*10^9/L、Kg 等）。"""
     if not unit or not unit.strip():
         return None
-    cleaned = (
-        unit.strip()
-        .replace("µ", "μ")
-        .replace("　", "")
-        .replace(" ", "")
-    )
+    cleaned = unit.strip().replace("µ", "μ").replace("　", "").replace(" ", "")
     key = cleaned.lower()
     if canonical_code and canonical_code in SPECIFIC_UNIT_EQUIVALENTS:
         spec_map = SPECIFIC_UNIT_EQUIVALENTS[canonical_code]
@@ -364,8 +510,12 @@ def _match_vision_spec(cleaned_name: str) -> IndicatorSpec | None:
         return None
     is_uncorrected = "裸" in cleaned_name
     if is_left:
-        return SPECS_BY_CANONICAL_CODE["VISION_UNCORRECTED_L" if is_uncorrected else "VISION_CORRECTED_L"]
-    return SPECS_BY_CANONICAL_CODE["VISION_UNCORRECTED_R" if is_uncorrected else "VISION_CORRECTED_R"]
+        return SPECS_BY_CANONICAL_CODE[
+            "VISION_UNCORRECTED_L" if is_uncorrected else "VISION_CORRECTED_L"
+        ]
+    return SPECS_BY_CANONICAL_CODE[
+        "VISION_UNCORRECTED_R" if is_uncorrected else "VISION_CORRECTED_R"
+    ]
 
 
 def _resolve_spec_with_context(
@@ -430,13 +580,37 @@ def _resolve_spec_with_context(
     # 3. 尿常规干化学优先隔离（彻底堵住尿糖/尿白细胞/尿红细胞/尿胆红素串台）
     urine_ctx = _is_urine_context(raw_category, raw_name, value_text, norm_unit, ref_range)
     if urine_ctx:
-        if compact in ("葡萄糖", "glu", "尿糖", "尿葡萄糖", "uglu") or compact_code in ("glu", "uglu"):
+        if compact in ("葡萄糖", "glu", "尿糖", "尿葡萄糖", "uglu") or compact_code in (
+            "glu",
+            "uglu",
+        ):
             return SPECS_BY_CANONICAL_CODE["URINE_GLU"]
-        if compact in ("白细胞", "白细胞计数", "白细胞数", "wbc", "尿白细胞", "尿白细胞酯酶", "leu") or compact_code in ("wbc", "leu"):
+        if compact in (
+            "白细胞",
+            "白细胞计数",
+            "白细胞数",
+            "wbc",
+            "尿白细胞",
+            "尿白细胞酯酶",
+            "leu",
+        ) or compact_code in ("wbc", "leu"):
             return SPECS_BY_CANONICAL_CODE["URINE_LEU"]
-        if compact in ("红细胞", "红细胞计数", "红细胞数", "rbc", "尿潜血", "尿隐血", "尿红细胞", "bld", "ery") or compact_code in ("rbc", "bld", "ery"):
+        if compact in (
+            "红细胞",
+            "红细胞计数",
+            "红细胞数",
+            "rbc",
+            "尿潜血",
+            "尿隐血",
+            "尿红细胞",
+            "bld",
+            "ery",
+        ) or compact_code in ("rbc", "bld", "ery"):
             return SPECS_BY_CANONICAL_CODE["URINE_BLD"]
-        if compact in ("胆红素", "尿胆红素", "胆红素(尿)", "ubil") or compact_code in ("bil", "ubil"):
+        if compact in ("胆红素", "尿胆红素", "胆红素(尿)", "ubil") or compact_code in (
+            "bil",
+            "ubil",
+        ):
             return SPECS_BY_CANONICAL_CODE["URINE_BIL"]
         if compact in ("酮体", "尿酮体", "酮体(尿)", "ket") or compact_code == "ket":
             return SPECS_BY_CANONICAL_CODE["URINE_KET"]
@@ -513,7 +687,9 @@ def normalize_indicator_name(
     if spec is not None:
         return spec.canonical_name, spec.code, spec.category
 
-    fallback_name = _normalize_display_name(cleaned_name) if cleaned_name else (cleaned_code or "未命名指标")
+    fallback_name = (
+        _normalize_display_name(cleaned_name) if cleaned_name else (cleaned_code or "未命名指标")
+    )
     norm_cat = normalize_category(raw_category)
     inferred_cat = infer_category(fallback_name, cleaned_code)
     resolved_cat = norm_cat if norm_cat != "其他" else inferred_cat
@@ -568,7 +744,9 @@ _UPPER_ONLY = re.compile(rf"^\s*(?:<=|≤|<)\s*{_NUM_TOKEN}")
 _LOWER_ONLY = re.compile(rf"^\s*(?:>=|≥|>)\s*{_NUM_TOKEN}")
 _GENDER_REF_MALE_RE = re.compile(r"男(?:性)?\s*[:：]?\s*([^女;；/]+)")
 _GENDER_REF_FEMALE_RE = re.compile(r"女(?:性)?\s*[:：]?\s*([^男;；/]+)")
-_TIER_NEGATIVE_RE = re.compile(r"阴性\s*[:：]?\s*([<>≤≥]=?\s*[+-]?\d+(?:\.\d+)?(?:\s*(?:--?|~|～|—|–|至)\s*[+-]?\d+(?:\.\d+)?)?)")
+_TIER_NEGATIVE_RE = re.compile(
+    r"阴性\s*[:：]?\s*([<>≤≥]=?\s*[+-]?\d+(?:\.\d+)?(?:\s*(?:--?|~|～|—|–|至)\s*[+-]?\d+(?:\.\d+)?)?)"
+)
 
 
 def _normalize_ref_symbols(text: str) -> str:
@@ -933,7 +1111,9 @@ def _apply_unit_conversion_and_check(
             new_num = round(value_num * conv.factor, conv.decimals)
             new_text = _format_number(new_num, conv.decimals)
             new_low = round(ref_low * conv.factor, conv.decimals) if ref_low is not None else None
-            new_high = round(ref_high * conv.factor, conv.decimals) if ref_high is not None else None
+            new_high = (
+                round(ref_high * conv.factor, conv.decimals) if ref_high is not None else None
+            )
             new_ref = ref_range
             if new_low is not None and new_high is not None:
                 new_ref = f"{_format_number(new_low, conv.decimals)}-{_format_number(new_high, conv.decimals)}"
@@ -1083,8 +1263,12 @@ def _build_composite_vision_pair(
         return None
 
     is_uncorrected = "裸" in cleaned_name
-    l_spec = SPECS_BY_CANONICAL_CODE["VISION_UNCORRECTED_L" if is_uncorrected else "VISION_CORRECTED_L"]
-    r_spec = SPECS_BY_CANONICAL_CODE["VISION_UNCORRECTED_R" if is_uncorrected else "VISION_CORRECTED_R"]
+    l_spec = SPECS_BY_CANONICAL_CODE[
+        "VISION_UNCORRECTED_L" if is_uncorrected else "VISION_CORRECTED_L"
+    ]
+    r_spec = SPECS_BY_CANONICAL_CODE[
+        "VISION_UNCORRECTED_R" if is_uncorrected else "VISION_CORRECTED_R"
+    ]
     ref_low = _parse_vision_ref_low(raw_ref_range)
     group_id = source_group_id or _make_source_group_id(raw_name, raw_value_text)
     origin_note = _append_note(notes, f"拆分自 {raw_name}: {raw_value_text}")
@@ -1149,11 +1333,27 @@ def expand_and_normalize_indicator(
     clean_ref_in = ref_range.strip() if ref_range and ref_range.strip() else None
     clean_cat_in = category.strip() if category and category.strip() else None
 
-    stored_raw_name = (raw_name.strip()[:200] if (raw_name is not None and raw_name.strip()) else clean_name_in)
-    stored_raw_val = (str(raw_value_text).strip()[:2000] if raw_value_text is not None else clean_val_in)
-    stored_raw_unit = (raw_unit.strip() if (raw_unit and raw_unit.strip()) else None) if raw_unit is not None else clean_unit_in
-    stored_raw_ref = (raw_ref_range.strip() if (raw_ref_range and raw_ref_range.strip()) else None) if raw_ref_range is not None else clean_ref_in
-    stored_raw_cat = (raw_category.strip() if (raw_category and raw_category.strip()) else None) if raw_category is not None else clean_cat_in
+    stored_raw_name = (
+        raw_name.strip()[:200] if (raw_name is not None and raw_name.strip()) else clean_name_in
+    )
+    stored_raw_val = (
+        str(raw_value_text).strip()[:2000] if raw_value_text is not None else clean_val_in
+    )
+    stored_raw_unit = (
+        (raw_unit.strip() if (raw_unit and raw_unit.strip()) else None)
+        if raw_unit is not None
+        else clean_unit_in
+    )
+    stored_raw_ref = (
+        (raw_ref_range.strip() if (raw_ref_range and raw_ref_range.strip()) else None)
+        if raw_ref_range is not None
+        else clean_ref_in
+    )
+    stored_raw_cat = (
+        (raw_category.strip() if (raw_category and raw_category.strip()) else None)
+        if raw_category is not None
+        else clean_cat_in
+    )
 
     if prefer_raw:
         src_name = stored_raw_name

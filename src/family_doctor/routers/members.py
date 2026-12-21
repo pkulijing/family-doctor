@@ -329,7 +329,9 @@ def get_member_indicator_trend(
 
         latest = rows[-1]
         points = [_row_to_trend_point(row) for row in rows]
-        canonical_code = latest["canonical_code"] if "canonical_code" in set(latest.keys()) else None
+        canonical_code = (
+            latest["canonical_code"] if "canonical_code" in set(latest.keys()) else None
+        )
         value_type = (
             latest["value_type"]
             if ("value_type" in set(latest.keys()) and latest["value_type"])

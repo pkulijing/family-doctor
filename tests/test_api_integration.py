@@ -405,7 +405,14 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
     with db.connect() as conn:
         conn.execute(
             "INSERT INTO medical_records (id, member_id, type, title, visit_date, tags) VALUES (?, ?, ?, ?, ?, ?)",
-            ("r-legacy", member_id, "report", "2024历史体检", "2024-05-01", json.dumps(["体检报告"])),
+            (
+                "r-legacy",
+                member_id,
+                "report",
+                "2024历史体检",
+                "2024-05-01",
+                json.dumps(["体检报告"]),
+            ),
         )
         conn.execute(
             "INSERT INTO medical_records (id, member_id, type, title, visit_date, tags) VALUES (?, ?, ?, ?, ?, ?)",
@@ -413,17 +420,145 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
         )
         conn.execute(
             "INSERT INTO medical_records (id, member_id, type, title, visit_date, content, tags) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("r-inv", member_id, "diagnosis", "医疗收费票据", "2025-06-01", "诊察费 50.00元", json.dumps(["发票"], ensure_ascii=False)),
+            (
+                "r-inv",
+                member_id,
+                "diagnosis",
+                "医疗收费票据",
+                "2025-06-01",
+                "诊察费 50.00元",
+                json.dumps(["发票"], ensure_ascii=False),
+            ),
         )
         legacy_rows = [
-            ("i1", "r-legacy", "血常规", "血小板计数", "血小板计数 (PLT)", "PLT", 203.0, "203", "10^9/L", -350.0, 125.0, "125--350", "high", "2024-05-01"),
-            ("i2", "r-legacy", "血糖", "葡萄糖", "空腹血糖 (GLU)", "GLU", None, "norm", None, None, None, "norm", "normal", "2024-05-01"),
-            ("i3", "r-legacy", "体格检查", "血压", "血压", None, None, "125/73", "mmHg", None, None, None, "abnormal", "2024-05-01"),
-            ("i4", "r-legacy", "眼科", "左眼视力", "左眼视力", None, 4.9, "4.9", None, None, None, None, "normal", "2024-05-01"),
-            ("i5", "r-legacy", "眼科", "右眼视力", "右眼视力", None, 5.0, "5.0", None, None, None, None, "normal", "2024-05-01"),
-            ("i6", "r-2025", "眼科", "左眼矫正视力", "左眼矫正视力", None, None, "免做", None, None, None, None, "normal", "2025-05-01"),
-            ("i7", "r-legacy", "肾功能", "尿酸", "尿酸 (UA)", "UA", 4.2, "4.20", "mg/dl", 2.61, 7.19, "2.61-7.19", "normal", "2024-05-01"),
-            ("i8", "r-inv", "收费项目", "诊察费", "诊察费", None, 50.0, "50.00", "元", None, None, None, "normal", "2025-06-01"),
+            (
+                "i1",
+                "r-legacy",
+                "血常规",
+                "血小板计数",
+                "血小板计数 (PLT)",
+                "PLT",
+                203.0,
+                "203",
+                "10^9/L",
+                -350.0,
+                125.0,
+                "125--350",
+                "high",
+                "2024-05-01",
+            ),
+            (
+                "i2",
+                "r-legacy",
+                "血糖",
+                "葡萄糖",
+                "空腹血糖 (GLU)",
+                "GLU",
+                None,
+                "norm",
+                None,
+                None,
+                None,
+                "norm",
+                "normal",
+                "2024-05-01",
+            ),
+            (
+                "i3",
+                "r-legacy",
+                "体格检查",
+                "血压",
+                "血压",
+                None,
+                None,
+                "125/73",
+                "mmHg",
+                None,
+                None,
+                None,
+                "abnormal",
+                "2024-05-01",
+            ),
+            (
+                "i4",
+                "r-legacy",
+                "眼科",
+                "左眼视力",
+                "左眼视力",
+                None,
+                4.9,
+                "4.9",
+                None,
+                None,
+                None,
+                None,
+                "normal",
+                "2024-05-01",
+            ),
+            (
+                "i5",
+                "r-legacy",
+                "眼科",
+                "右眼视力",
+                "右眼视力",
+                None,
+                5.0,
+                "5.0",
+                None,
+                None,
+                None,
+                None,
+                "normal",
+                "2024-05-01",
+            ),
+            (
+                "i6",
+                "r-2025",
+                "眼科",
+                "左眼矫正视力",
+                "左眼矫正视力",
+                None,
+                None,
+                "免做",
+                None,
+                None,
+                None,
+                None,
+                "normal",
+                "2025-05-01",
+            ),
+            (
+                "i7",
+                "r-legacy",
+                "肾功能",
+                "尿酸",
+                "尿酸 (UA)",
+                "UA",
+                4.2,
+                "4.20",
+                "mg/dl",
+                2.61,
+                7.19,
+                "2.61-7.19",
+                "normal",
+                "2024-05-01",
+            ),
+            (
+                "i8",
+                "r-inv",
+                "收费项目",
+                "诊察费",
+                "诊察费",
+                None,
+                50.0,
+                "50.00",
+                "元",
+                None,
+                None,
+                None,
+                "normal",
+                "2025-06-01",
+            ),
         ]
         for row in legacy_rows:
             conn.execute(
@@ -435,28 +570,51 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    row[0], row[1], member_id, row[2], row[3], row[4], row[5],
-                    row[6], row[7], row[8], row[9], row[10], row[11], row[12], row[13],
-                    row[2], row[3], row[7], row[8], row[11],
+                    row[0],
+                    row[1],
+                    member_id,
+                    row[2],
+                    row[3],
+                    row[4],
+                    row[5],
+                    row[6],
+                    row[7],
+                    row[8],
+                    row[9],
+                    row[10],
+                    row[11],
+                    row[12],
+                    row[13],
+                    row[2],
+                    row[3],
+                    row[7],
+                    row[8],
+                    row[11],
                 ),
             )
         conn.commit()
 
-    preview = client.post("/api/indicators/renormalize/preview", json={"remove_invoice_items": True}).json()
+    preview = client.post(
+        "/api/indicators/renormalize/preview", json={"remove_invoice_items": True}
+    ).json()
     assert preview["false_abnormal_fixed_count"] == 1
     assert preview["split_source_count"] == 1
     assert preview["split_output_count"] == 2
     assert preview["unit_converted_count"] >= 1
     assert preview["invoice_items_removed"] == 1
 
-    applied = client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True}).json()
+    applied = client.post(
+        "/api/indicators/renormalize/apply", json={"remove_invoice_items": True}
+    ).json()
     assert applied["invoice_items_removed"] == 1
     # 移除 1 条纯发票金额项 + 替换 1 条待拆分复合血压源行
     assert applied["deleted_count"] == 2
     assert applied["inserted_count"] == 2
 
     # 二次预览必须 100% 幂等（零变更）
-    second = client.post("/api/indicators/renormalize/preview", json={"remove_invoice_items": True}).json()
+    second = client.post(
+        "/api/indicators/renormalize/preview", json={"remove_invoice_items": True}
+    ).json()
     assert second["split_source_count"] == 0
     assert second["unit_converted_count"] == 0
     assert second["status_fixed_count"] == 0
@@ -526,14 +684,22 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
         "/api/indicators",
         json={"record_id": "r-2025", "name": "空腹血糖", "value_text": "5.4", "category": "血糖"},
     ).json()
-    glu_cat = client.put(f"/api/indicators/{glu_created['id']}", json={"category": "电解质与生化"}).json()
+    glu_cat = client.put(
+        f"/api/indicators/{glu_created['id']}", json={"category": "电解质与生化"}
+    ).json()
     assert glu_cat["category"] == "电解质与生化"
-    renamed = client.put(f"/api/indicators/{glu_created['id']}", json={"name": "维生素D总量"}).json()
+    renamed = client.put(
+        f"/api/indicators/{glu_created['id']}", json={"name": "维生素D总量"}
+    ).json()
     assert renamed["canonical_name"] == "维生素D总量"
     assert renamed["category"] == "其他"
 
     # 5. PUT /api/records/{id} 透传已拆分指标的 raw_* 与 source_group_id 不翻倍
-    bp_before = [i for i in client.get("/api/records/r-legacy").json()["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]
+    bp_before = [
+        i
+        for i in client.get("/api/records/r-legacy").json()["indicators"]
+        if i["canonical_code"] in ("BP_SBP", "BP_DBP")
+    ]
     assert len(bp_before) == 2
     reput = client.put(
         "/api/records/r-legacy",
@@ -600,28 +766,49 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
     from family_doctor.services.batch_importer import persist_parsed_record
     from family_doctor.services.indicator_normalizer import expand_and_normalize_indicator
 
-    bp_parsed = [x.to_dict() for x in expand_and_normalize_indicator(name="血压", value_text="132/84", unit="mmHg")]
+    bp_parsed = [
+        x.to_dict()
+        for x in expand_and_normalize_indicator(name="血压", value_text="132/84", unit="mmHg")
+    ]
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         rec_bp, merged_bp = persist_parsed_record(
             conn,
             member_id=member_id,
-            parsed={"type": "report", "title": "2026血压单", "hospital": "北京测试医院", "visit_date": "2026-01-10", "indicators": bp_parsed},
+            parsed={
+                "type": "report",
+                "title": "2026血压单",
+                "hospital": "北京测试医院",
+                "visit_date": "2026-01-10",
+                "indicators": bp_parsed,
+            },
             attachments=[],
             fallback_title="血压单",
             merge_same_visit=True,
         )
         assert merged_bp is False
-        assert len([i for i in rec_bp["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]) == 2
+        assert (
+            len([i for i in rec_bp["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")])
+            == 2
+        )
         # 同次就诊合并再传未拆分的血压 128/82，也只新增 2 行（总计 4 行）
         rec_bp2, merged_bp2 = persist_parsed_record(
             conn,
             member_id=member_id,
-            parsed={"type": "examination", "title": "复测血压", "hospital": "北京测试医院", "visit_date": "2026-01-10", "indicators": [{"name": "血压", "value_text": "128/82", "unit": "mmHg"}]},
+            parsed={
+                "type": "examination",
+                "title": "复测血压",
+                "hospital": "北京测试医院",
+                "visit_date": "2026-01-10",
+                "indicators": [{"name": "血压", "value_text": "128/82", "unit": "mmHg"}],
+            },
             attachments=[],
             fallback_title="复测",
             merge_same_visit=True,
         )
         assert merged_bp2 is True
-        assert len([i for i in rec_bp2["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")]) == 4
+        assert (
+            len([i for i in rec_bp2["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")])
+            == 4
+        )
         conn.commit()

@@ -202,7 +202,10 @@ def test_expand_blood_pressure_and_vision_4_slots() -> None:
     assert va_default[0].value_num == 1.0
 
     # 戴镜视力归矫正视力，裸眼归裸眼
-    assert expand_and_normalize_indicator(name="戴镜视力右", value_text="1.0")[0].canonical_name == "右眼矫正视力"
+    assert (
+        expand_and_normalize_indicator(name="戴镜视力右", value_text="1.0")[0].canonical_name
+        == "右眼矫正视力"
+    )
     va_not_done = expand_and_normalize_indicator(name="右眼视力（裸）", value_text="免做")
     assert va_not_done[0].canonical_name == "右眼裸眼视力"
     assert va_not_done[0].status == "not_done"
@@ -211,34 +214,48 @@ def test_expand_blood_pressure_and_vision_4_slots() -> None:
 
 def test_specimen_context_isolation_and_category_mapping() -> None:
     # 尿常规葡萄糖 / 白细胞 / 红细胞 / 胆红素绝不串台
-    u_glu = expand_and_normalize_indicator(name="葡萄糖", value_text="norm", ref_range="norm", category="血糖")
+    u_glu = expand_and_normalize_indicator(
+        name="葡萄糖", value_text="norm", ref_range="norm", category="血糖"
+    )
     assert u_glu[0].canonical_name == "尿葡萄糖 (UGLU)"
     assert u_glu[0].category == "尿常规"
 
-    u_wbc = expand_and_normalize_indicator(name="白细胞", value_text="neg", ref_range="neg", category="血常规")
+    u_wbc = expand_and_normalize_indicator(
+        name="白细胞", value_text="neg", ref_range="neg", category="血常规"
+    )
     assert u_wbc[0].canonical_name == "尿白细胞 (LEU)"
     assert u_wbc[0].category == "尿常规"
 
-    u_rbc = expand_and_normalize_indicator(name="红细胞", value_text="++", ref_range="neg", category="血常规")
+    u_rbc = expand_and_normalize_indicator(
+        name="红细胞", value_text="++", ref_range="neg", category="血常规"
+    )
     assert u_rbc[0].canonical_name == "尿潜血 (BLD)"
     assert u_rbc[0].category == "尿常规"
     assert u_rbc[0].status == "abnormal"
 
-    u_wbc_hpf = expand_and_normalize_indicator(name="尿白细胞(HPF)", value_text="13", unit="个/HP", category="血常规")
+    u_wbc_hpf = expand_and_normalize_indicator(
+        name="尿白细胞(HPF)", value_text="13", unit="个/HP", category="血常规"
+    )
     assert u_wbc_hpf[0].canonical_name == "尿白细胞镜检 (WBC/HPF)"
     assert u_wbc_hpf[0].category == "尿常规"
 
-    u_bil = expand_and_normalize_indicator(name="胆红素", value_text="neg", ref_range="neg", category="肝功能")
+    u_bil = expand_and_normalize_indicator(
+        name="胆红素", value_text="neg", ref_range="neg", category="肝功能"
+    )
     assert u_bil[0].canonical_name == "尿胆红素 (UBIL)"
     assert u_bil[0].category == "尿常规"
 
     # 血流变压积 vs 血常规 HCT 隔离
-    hemo_hct = expand_and_normalize_indicator(name="红细胞压积（血粘度）", value_text="0.40", unit="L/L", category="血常规")
+    hemo_hct = expand_and_normalize_indicator(
+        name="红细胞压积（血粘度）", value_text="0.40", unit="L/L", category="血常规"
+    )
     assert hemo_hct[0].canonical_name == "血流变红细胞压积"
     assert hemo_hct[0].category == "血流变"
 
     # 碳14尿素呼气试验归入感染与胃肠
-    c14 = expand_and_normalize_indicator(name="碳14-尿素呼气试验", value_text="50", category="肾功能")
+    c14 = expand_and_normalize_indicator(
+        name="碳14-尿素呼气试验", value_text="50", category="肾功能"
+    )
     assert c14[0].canonical_name == "碳14尿素呼气试验"
     assert c14[0].category == "感染与胃肠"
 
@@ -259,21 +276,31 @@ def test_unit_conversion_table_shift_warning_and_text_status() -> None:
     assert ua.raw_value_text == "4.20"
 
     hct = expand_and_normalize_indicator(
-        name="红细胞比容", value_text="0.470", unit="L/L", ref_range="0.400—0.500", category="血常规"
+        name="红细胞比容",
+        value_text="0.470",
+        unit="L/L",
+        ref_range="0.400—0.500",
+        category="血常规",
     )[0]
     assert hct.unit == "%"
     assert hct.value_num == 47.0
 
-    pr = expand_and_normalize_indicator(name="PR间期", value_text="0.16", unit="s", category="心电图")[0]
+    pr = expand_and_normalize_indicator(
+        name="PR间期", value_text="0.16", unit="s", category="心电图"
+    )[0]
     assert pr.unit == "ms"
     assert pr.value_num == 160.0
 
     # OCR 错别字单位清洗
-    ua_ocr = expand_and_normalize_indicator(name="血清尿酸", value_text="243.0", unit="μmoI/L", category="肾功能")[0]
+    ua_ocr = expand_and_normalize_indicator(
+        name="血清尿酸", value_text="243.0", unit="μmoI/L", category="肾功能"
+    )[0]
     assert ua_ocr.unit == "μmol/L"
 
     # 疑似表格错行单位只告警、不盲目换算
-    mch = expand_and_normalize_indicator(name="平均红细胞血红蛋白含量", value_text="31.8", unit="fL", category="血常规")[0]
+    mch = expand_and_normalize_indicator(
+        name="平均红细胞血红蛋白含量", value_text="31.8", unit="fL", category="血常规"
+    )[0]
     assert mch.value_num == 31.8
     assert mch.notes is not None and "错行" in mch.notes
 
@@ -297,9 +324,24 @@ def test_review_round1_regressions() -> None:
 
     # 2. "未检出" / "未查见" / "未见血流信号" 不被误判为 not_done 或 normal
     assert evaluate_indicator_status(None, "未检出", None, None, "normal") == "normal"
-    assert evaluate_indicator_status(None, "双肾未查见明显异常", None, None, "normal", value_type="text") == "normal"
-    assert evaluate_indicator_status(None, "左叶甲状腺囊性结节 0.3cm，未检出钙化", None, None, "abnormal", value_type="text") == "abnormal"
-    assert evaluate_indicator_status(None, "左叶囊性结节 0.2×0.15cm，未见血流信号", None, None, None, value_type="text") == "abnormal"
+    assert (
+        evaluate_indicator_status(
+            None, "双肾未查见明显异常", None, None, "normal", value_type="text"
+        )
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(
+            None, "左叶甲状腺囊性结节 0.3cm，未检出钙化", None, None, "abnormal", value_type="text"
+        )
+        == "abnormal"
+    )
+    assert (
+        evaluate_indicator_status(
+            None, "左叶囊性结节 0.2×0.15cm，未见血流信号", None, None, None, value_type="text"
+        )
+        == "abnormal"
+    )
     assert evaluate_indicator_status(None, "未见", None, None, None) == "normal"
     assert evaluate_indicator_status(None, "免做", None, None, "normal") == "not_done"
     assert evaluate_indicator_status(None, "未检", None, None, "normal") == "not_done"

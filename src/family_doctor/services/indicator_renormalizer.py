@@ -42,8 +42,10 @@ class _SourceGroup:
 
 
 def _row_is_invoice_doc(row: dict[str, Any]) -> bool:
-    tags = load_json_list(row.get("record_tags")) if isinstance(row.get("record_tags"), str) else (
-        row.get("record_tags") if isinstance(row.get("record_tags"), list) else []
+    tags = (
+        load_json_list(row.get("record_tags"))
+        if isinstance(row.get("record_tags"), str)
+        else (row.get("record_tags") if isinstance(row.get("record_tags"), list) else [])
     )
     if any("发票" in str(t) or "票据" in str(t) for t in tags):
         return True
@@ -66,7 +68,11 @@ def _dedupe_key(item: NormalizedIndicator) -> tuple[str, str, str]:
 
 def _is_richer(cand: NormalizedIndicator, exist: NormalizedIndicator) -> bool:
     cand_score = (1 if cand.ref_range else 0, len(cand.value_text or ""), 1 if cand.notes else 0)
-    exist_score = (1 if exist.ref_range else 0, len(exist.value_text or ""), 1 if exist.notes else 0)
+    exist_score = (
+        1 if exist.ref_range else 0,
+        len(exist.value_text or ""),
+        1 if exist.notes else 0,
+    )
     return cand_score > exist_score
 
 
@@ -96,7 +102,9 @@ def _build_source_groups(rows: list[dict[str, Any]]) -> list[_SourceGroup]:
 
     groups: list[_SourceGroup] = []
     for row in singles:
-        raw_cat = row.get("raw_category") if row.get("raw_category") is not None else row.get("category")
+        raw_cat = (
+            row.get("raw_category") if row.get("raw_category") is not None else row.get("category")
+        )
         raw_name = row.get("raw_name") if row.get("raw_name") is not None else row.get("name")
         raw_val = (
             row.get("raw_value_text")
@@ -132,7 +140,11 @@ def _build_source_groups(rows: list[dict[str, Any]]) -> list[_SourceGroup]:
 
     for (record_id, gid), g_rows in grouped.items():
         first = g_rows[0]
-        raw_cat = first.get("raw_category") if first.get("raw_category") is not None else first.get("category")
+        raw_cat = (
+            first.get("raw_category")
+            if first.get("raw_category") is not None
+            else first.get("category")
+        )
         raw_name = first.get("raw_name") if first.get("raw_name") is not None else first.get("name")
         raw_val = (
             first.get("raw_value_text")
@@ -168,7 +180,9 @@ def _build_source_groups(rows: list[dict[str, Any]]) -> list[_SourceGroup]:
     return groups
 
 
-def _row_matches_normalized(row: dict[str, Any], norm: NormalizedIndicator, measured_at: str | None) -> bool:
+def _row_matches_normalized(
+    row: dict[str, Any], norm: NormalizedIndicator, measured_at: str | None
+) -> bool:
     return (
         str(row["category"] or "") == norm.category
         and str(row["name"] or "") == norm.name
@@ -239,7 +253,9 @@ def _simulate_renormalize(
     invoice_items_removed = 0
     samples: list[dict[str, Any]] = []
 
-    def add_sample(title: str | None, measured_at: str | None, change_type: str, before: str, after: str) -> None:
+    def add_sample(
+        title: str | None, measured_at: str | None, change_type: str, before: str, after: str
+    ) -> None:
         if len(samples) < _MAX_SAMPLES:
             samples.append(
                 {
@@ -252,15 +268,20 @@ def _simulate_renormalize(
             )
 
     # 先按 record 分组做同记录去重
-    per_record_candidates: dict[str, list[tuple[_SourceGroup, NormalizedIndicator, dict[str, Any] | None]]] = defaultdict(list)
+    per_record_candidates: dict[
+        str, list[tuple[_SourceGroup, NormalizedIndicator, dict[str, Any] | None]]
+    ] = defaultdict(list)
     to_delete_ids: list[str] = []
 
     for grp in groups:
-        is_inv = is_invoice_like_indicator(
-            category=grp.raw_category,
-            name=grp.raw_name,
-            unit=grp.raw_unit,
-        ) and grp.record_is_invoice
+        is_inv = (
+            is_invoice_like_indicator(
+                category=grp.raw_category,
+                name=grp.raw_name,
+                unit=grp.raw_unit,
+            )
+            and grp.record_is_invoice
+        )
         if is_inv:
             invoice_items_count += len(grp.existing_rows)
             if remove_invoice_items:
@@ -396,7 +417,7 @@ def _simulate_renormalize(
             # 统计变更原因
             old_cat = str(old_r["category"] or "")
             old_canon = str(old_r["canonical_name"] or "")
-            old_unit = (old_r["unit"] or None)
+            old_unit = old_r["unit"] or None
             old_status = str(old_r["status"] or "")
             old_val = str(old_r["value_text"] or "")
 
