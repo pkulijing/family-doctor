@@ -238,16 +238,16 @@ export function PdfViewer({ url, fileName = "document.pdf" }: PdfViewerProps) {
         </div>
       </div>
 
-      {/* 顶部对齐避免高页面在 flex items-center 下顶部被裁切不可滚动 */}
-      <div className="relative overflow-auto max-h-[70vh] min-h-[260px] flex items-start justify-center p-3 bg-muted/20">
+      {/* 顶部对齐避免高页面在 flex items-center 下顶部被裁切不可滚动，移除 justify-center 避免窄屏左侧被裁切 */}
+      <div className="relative overflow-auto max-h-[70vh] min-h-[260px] flex items-start p-3 bg-muted/20">
         {loading && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground self-center">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground self-center mx-auto">
             <Loader2 className="size-4 animate-spin" />
             正在加载 PDF…
           </div>
         )}
         {!loading && loadError && (
-          <div className="text-center space-y-2 py-8 px-4 self-center">
+          <div className="text-center space-y-2 py-8 px-4 self-center mx-auto">
             <p className="text-sm text-destructive">{loadError}</p>
             <Button variant="outline" size="sm" asChild>
               <a href={url} download={fileName}>
@@ -258,7 +258,7 @@ export function PdfViewer({ url, fileName = "document.pdf" }: PdfViewerProps) {
           </div>
         )}
         {!loading && !loadError && (
-          <div className="relative mx-auto">
+          <div className="relative mx-auto w-fit">
             {renderError && (
               <div className="mb-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive text-center">
                 {renderError}（可尝试切换其他页码或下载原文件）

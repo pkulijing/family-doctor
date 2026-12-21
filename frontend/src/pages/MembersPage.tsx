@@ -158,9 +158,21 @@ export function MembersPage() {
                     {m.abnormal_count > 0 && (
                       <Badge variant="danger">{m.abnormal_count} 项异常</Badge>
                     )}
-                    {m.allergies && <Badge variant="warning">过敏：{m.allergies}</Badge>}
+                    {m.allergies && (
+                      <Badge
+                        variant="warning"
+                        className="max-w-full whitespace-normal break-words text-left"
+                      >
+                        过敏：{m.allergies}
+                      </Badge>
+                    )}
                     {m.chronic_diseases && (
-                      <Badge variant="outline">慢性病：{m.chronic_diseases}</Badge>
+                      <Badge
+                        variant="outline"
+                        className="max-w-full whitespace-normal break-words text-left"
+                      >
+                        慢性病：{m.chronic_diseases}
+                      </Badge>
                     )}
                   </div>
                 </CardContent>

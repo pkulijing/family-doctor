@@ -10,8 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import {
+  formatIndicatorValue,
   INDICATOR_STATUS_LABELS,
   type IndicatorTrend,
+  isLongIndicatorValue,
   type Member,
   type MemberIndicatorsSummary,
   statusBadgeVariant,
@@ -28,7 +30,7 @@ export function IndicatorsPage() {
   const [summary, setSummary] = useState<MemberIndicatorsSummary | null>(null);
   const [trend, setTrend] = useState<IndicatorTrend | null>(null);
   const [trendError, setTrendError] = useState<string | null>(null);
-  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const [onlyAbnormal, setOnlyAbnormal] = useState(searchParams.get("only_abnormal") === "1");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -227,29 +229,60 @@ export function IndicatorsPage() {
                   <CardContent className="divide-y">
                     {items.map((ind) => {
                       const active = ind.canonical_name === selectedName;
+                      const valueDisplay = formatIndicatorValue(ind.value_text, ind.unit);
+                      const isLong = isLongIndicatorValue(ind.value_text, ind.unit);
                       return (
                         <button
                           key={ind.id}
                           type="button"
                           onClick={() => handleSelectIndicator(ind.canonical_name)}
-                          className={`w-full py-2 px-2 rounded flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                          className={`w-full py-2 px-2 rounded text-left min-w-0 overflow-hidden transition-colors cursor-pointer ${
                             active ? "bg-primary/10" : "hover:bg-accent/50"
                           }`}
                         >
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium truncate">{ind.canonical_name}</div>
-                            <div className="text-xs text-muted-foreground">
-                              {ind.measured_at ?? "近期"}
+                          {isLong ? (
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-start justify-between gap-2 min-w-0">
+                                <div className="text-sm font-medium truncate min-w-0 flex-1">
+                                  {ind.canonical_name}
+                                </div>
+                                <Badge
+                                  variant={statusBadgeVariant(ind.status)}
+                                  className="shrink-0"
+                                >
+                                  {INDICATOR_STATUS_LABELS[ind.status]}
+                                </Badge>
+                              </div>
+                              <div className="text-xs font-medium text-foreground/90 leading-relaxed line-clamp-2 break-words">
+                                {valueDisplay}
+                              </div>
+                              <div className="text-xs text-muted-foreground truncate">
+                                {ind.measured_at ?? "近期"}
+                              </div>
                             </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-sm font-semibold">
-                              {ind.value_text} {ind.unit ?? ""}
-                            </span>
-                            <Badge variant={statusBadgeVariant(ind.status)}>
-                              {INDICATOR_STATUS_LABELS[ind.status]}
-                            </Badge>
-                          </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm font-medium truncate">
+                                  {ind.canonical_name}
+                                </div>
+                                <div className="text-xs text-muted-foreground truncate">
+                                  {ind.measured_at ?? "近期"}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 max-w-[55%]">
+                                <span className="text-sm font-semibold truncate">
+                                  {valueDisplay}
+                                </span>
+                                <Badge
+                                  variant={statusBadgeVariant(ind.status)}
+                                  className="shrink-0"
+                                >
+                                  {INDICATOR_STATUS_LABELS[ind.status]}
+                                </Badge>
+                              </div>
+                            </div>
+                          )}
                         </button>
                       );
                     })}
@@ -291,33 +324,65 @@ export function IndicatorsPage() {
                       {trend.points
                         .slice()
                         .reverse()
-                        .map((p) => (
-                          <div
-                            key={p.id}
-                            className="px-3 py-2 flex items-center justify-between gap-2 text-sm"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium">
-                                {p.measured_at}
-                                {p.hospital ? ` · ${p.hospital}` : ""}
-                              </div>
-                              <Link
-                                to={`/records/${p.record_id}`}
-                                className="text-xs text-primary hover:underline"
-                              >
-                                {p.record_title ?? "查看原报告"}
-                              </Link>
+                        .map((p) => {
+                          const valueDisplay = formatIndicatorValue(p.value_text, p.unit);
+                          const isLong = isLongIndicatorValue(p.value_text, p.unit);
+                          return (
+                            <div key={p.id} className="px-3 py-2 text-sm min-w-0">
+                              {isLong ? (
+                                <div className="space-y-1.5 min-w-0">
+                                  <div className="flex items-start justify-between gap-2 min-w-0">
+                                    <div className="min-w-0 flex-1">
+                                      <div className="font-medium break-words">
+                                        {p.measured_at}
+                                        {p.hospital ? ` · ${p.hospital}` : ""}
+                                      </div>
+                                      <Link
+                                        to={`/records/${p.record_id}`}
+                                        className="text-xs text-primary hover:underline break-words"
+                                      >
+                                        {p.record_title ?? "查看原报告"}
+                                      </Link>
+                                    </div>
+                                    <Badge
+                                      variant={statusBadgeVariant(p.status)}
+                                      className="shrink-0"
+                                    >
+                                      {INDICATOR_STATUS_LABELS[p.status]}
+                                    </Badge>
+                                  </div>
+                                  <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                                    {valueDisplay}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-medium truncate">
+                                      {p.measured_at}
+                                      {p.hospital ? ` · ${p.hospital}` : ""}
+                                    </div>
+                                    <Link
+                                      to={`/records/${p.record_id}`}
+                                      className="text-xs text-primary hover:underline truncate block"
+                                    >
+                                      {p.record_title ?? "查看原报告"}
+                                    </Link>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="font-semibold">{valueDisplay}</span>
+                                    <Badge
+                                      variant={statusBadgeVariant(p.status)}
+                                      className="shrink-0"
+                                    >
+                                      {INDICATOR_STATUS_LABELS[p.status]}
+                                    </Badge>
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="font-semibold">
-                                {p.value_text} {p.unit ?? ""}
-                              </span>
-                              <Badge variant={statusBadgeVariant(p.status)}>
-                                {INDICATOR_STATUS_LABELS[p.status]}
-                              </Badge>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                     </div>
                   </div>
                 </CardContent>

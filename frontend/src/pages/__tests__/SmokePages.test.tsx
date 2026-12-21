@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,9 +10,11 @@ vi.mock("pdfjs-dist", () => ({
   getDocument: vi.fn(),
 }));
 
+import { AppShell } from "@/components/AppShell";
 import { ThemeProvider } from "@/components/theme-provider";
 import { HomePage } from "@/pages/HomePage";
 import { IndicatorsPage } from "@/pages/IndicatorsPage";
+import { MemberDetailPage } from "@/pages/MemberDetailPage";
 import { RecordDetailPage } from "@/pages/RecordDetailPage";
 import { RecordFormPage } from "@/pages/RecordFormPage";
 import { RecordsPage } from "@/pages/RecordsPage";
@@ -219,5 +221,289 @@ describe("核心页面冒烟渲染", () => {
     );
     await waitFor(() => expect(screen.getByText("2026年度体检报告")).toBeInTheDocument());
     expect(screen.getByText("空腹血糖 (GLU)")).toBeInTheDocument();
+  });
+
+  it("HomePage 长文本影像指标与超 6 项异常正确截断并显示总数", async () => {
+    const longProstate =
+      "前列腺形态大小正常，轮廓光整，实质回声不均匀，内可见点状强回声灶，CDFI 未见明显异常血流信号";
+    const longSpine =
+      "颈椎生理曲度变直，排列尚整齐，未见明显脱位征象，诸椎体边缘骨质未见明显增生，椎间隙未见明显变窄";
+    const abnormalItems = Array.from({ length: 8 }, (_, idx) => ({
+      ...mockAbnormal[0],
+      id: `ab-${idx}`,
+      category: idx < 2 ? "影像检查" : "血糖",
+      name: idx === 0 ? "前列腺彩超" : idx === 1 ? "颈椎 DR" : `异常指标 ${idx + 1}`,
+      canonical_name: idx === 0 ? "前列腺彩超" : idx === 1 ? "颈椎 DR" : `异常指标 ${idx + 1}`,
+      value_num: idx < 2 ? null : 7 + idx * 0.1,
+      value_text: idx === 0 ? longProstate : idx === 1 ? longSpine : `${7 + idx * 0.1}`,
+      unit: idx < 2 ? null : "mmol/L",
+      status: idx < 2 ? "abnormal" : "high",
+    }));
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url.startsWith("/api/members/m1/indicators")) {
+        body = {
+          member_id: "m1",
+          total_count: 8,
+          abnormal_count: 8,
+          categories: ["影像检查", "血糖"],
+          abnormal: abnormalItems,
+          groups: [{ category: "影像检查", items: abnormalItems }],
+        };
+      } else if (url.startsWith("/api/members")) {
+        body = [{ ...mockMembers[0], abnormal_count: 8 }];
+      } else if (url.startsWith("/api/records")) {
+        body = [{ ...mockRecords[0], abnormal_count: 8 }];
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    renderPage(<HomePage />);
+    await waitFor(() =>
+      expect(screen.getByText("最近异常指标提醒（共 8 项，展示前 6 项）")).toBeInTheDocument(),
+    );
+    const viewAllLink = screen.getAllByRole("link", { name: /查看全部/ })[0];
+    expect(viewAllLink).toHaveAttribute("href", "/indicators?only_abnormal=1");
+
+    const prostateText = screen.getByText(longProstate);
+    expect(prostateText).toHaveClass("line-clamp-2");
+    const prostateCard = prostateText.closest("a");
+    expect(prostateCard).toHaveClass("overflow-hidden");
+    expect(screen.getByText("前列腺彩超")).toBeInTheDocument();
+  });
+
+  it("IndicatorsPage 支持 only_abnormal=1 初始化并完整展示长影像描述", async () => {
+    const longDesc = "前列腺形态大小正常，轮廓光整，实质回声不均匀，内可见点状强回声灶";
+    const items = [
+      {
+        ...mockAbnormal[0],
+        id: "img-1",
+        category: "影像检查",
+        name: "前列腺彩超",
+        canonical_name: "前列腺彩超",
+        value_num: null,
+        value_text: longDesc,
+        unit: null,
+        status: "abnormal",
+      },
+      {
+        ...mockAbnormal[0],
+        id: "norm-1",
+        category: "血常规",
+        name: "白细胞计数",
+        canonical_name: "白细胞计数 (WBC)",
+        value_num: 6.2,
+        value_text: "6.2",
+        unit: "10^9/L",
+        status: "normal",
+      },
+    ];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url.startsWith("/api/members/m1/indicators/trend")) {
+        body = {
+          member_id: "m1",
+          canonical_name: "前列腺彩超",
+          code: null,
+          category: "影像检查",
+          unit: null,
+          points: [
+            {
+              id: "img-1",
+              record_id: "r1",
+              record_title: "2026年度体检报告",
+              hospital: "协和医院",
+              measured_at: "2026-04-10",
+              value_num: null,
+              value_text: longDesc,
+              unit: null,
+              ref_low: null,
+              ref_high: null,
+              ref_range: null,
+              status: "abnormal",
+              notes: null,
+            },
+          ],
+        };
+      } else if (url.startsWith("/api/members/m1/indicators")) {
+        body = {
+          member_id: "m1",
+          total_count: 2,
+          abnormal_count: 1,
+          categories: ["影像检查", "血常规"],
+          abnormal: [items[0]],
+          groups: [
+            { category: "影像检查", items: [items[0]] },
+            { category: "血常规", items: [items[1]] },
+          ],
+        };
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    renderPage(<IndicatorsPage />, "/indicators?only_abnormal=1");
+    await waitFor(() => expect(screen.getByLabelText("仅看异常")).toBeChecked());
+    expect(screen.queryByText("白细胞计数 (WBC)")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText(longDesc).length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("RecordDetailPage 完整展示长文本影像指标与操作按钮", async () => {
+    const longDesc = "颈椎生理曲度变直，排列尚整齐，未见明显脱位征象，椎间隙未见明显变窄";
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          ...mockRecords[0],
+          indicators: [
+            {
+              ...mockAbnormal[0],
+              id: "img-r1",
+              category: "影像检查",
+              name: "颈椎 DR",
+              canonical_name: "颈椎 DR",
+              value_num: null,
+              value_text: longDesc,
+              unit: null,
+              status: "abnormal",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records/r1"]}>
+          <Routes>
+            <Route path="/records/:id" element={<RecordDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("颈椎 DR")).toBeInTheDocument());
+    expect(screen.getByText(longDesc)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "编辑指标 颈椎 DR" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "删除指标 颈椎 DR" })).toBeInTheDocument();
+  });
+
+  it("MemberDetailPage 点击定性指标后趋势弹窗显示完整历史明细", async () => {
+    const longDesc = "前列腺形态大小正常，轮廓光整，实质回声不均匀，内可见点状强回声灶";
+    const qualInd = {
+      ...mockAbnormal[0],
+      id: "img-m1",
+      category: "影像检查",
+      name: "前列腺彩超",
+      canonical_name: "前列腺彩超",
+      value_num: null,
+      value_text: longDesc,
+      unit: null,
+      status: "abnormal",
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url.startsWith("/api/members/m1/indicators/trend")) {
+        body = {
+          member_id: "m1",
+          canonical_name: "前列腺彩超",
+          code: null,
+          category: "影像检查",
+          unit: null,
+          points: [
+            {
+              id: "img-m1",
+              record_id: "r1",
+              record_title: "2026年度体检报告",
+              hospital: "协和医院",
+              measured_at: "2026-04-10",
+              value_num: null,
+              value_text: longDesc,
+              unit: null,
+              ref_low: null,
+              ref_high: null,
+              ref_range: null,
+              status: "abnormal",
+              notes: null,
+            },
+          ],
+        };
+      } else if (url.startsWith("/api/members/m1/indicators")) {
+        body = {
+          member_id: "m1",
+          total_count: 1,
+          abnormal_count: 1,
+          categories: ["影像检查"],
+          abnormal: [qualInd],
+          groups: [{ category: "影像检查", items: [qualInd] }],
+        };
+      } else if (url.startsWith("/api/members/m1/records")) {
+        body = mockRecords;
+      } else if (
+        url.startsWith("/api/members/m1/symptoms") ||
+        url.startsWith("/api/members/m1/medications")
+      ) {
+        body = [];
+      } else if (url.startsWith("/api/members/m1")) {
+        body = mockMembers[0];
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/members/m1"]}>
+          <Routes>
+            <Route path="/members/:id" element={<MemberDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("张三 的健康档案")).toBeInTheDocument());
+    const tab = screen.getByRole("tab", { name: /体检指标/ });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+
+    await waitFor(() => expect(screen.getByText("前列腺彩超")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("前列腺彩超"));
+
+    await waitFor(() => expect(screen.getByText("历史检测明细")).toBeInTheDocument());
+    expect(screen.getByRole("dialog")).toHaveTextContent(longDesc);
+  });
+
+  it("AppShell 渲染移动端顶部栏、底部 5 Tab 导航与防溢出类", () => {
+    const { container } = render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="/" element={<div>首页内容</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    expect(container.firstChild).toHaveClass("overflow-x-clip");
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    const bottomNav = screen.getByRole("navigation", { name: "底部导航" });
+    expect(bottomNav.querySelectorAll("a")).toHaveLength(5);
   });
 });

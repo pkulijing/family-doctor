@@ -59,7 +59,7 @@ export function AppShell() {
   const themeLabel = theme === "dark" ? "深色" : theme === "light" ? "浅色" : "跟随系统";
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-background text-foreground flex">
       {/* 桌面端左侧固定导航 */}
       <aside className="hidden md:flex md:w-60 md:shrink-0 md:flex-col md:fixed md:inset-y-0 border-r bg-sidebar text-sidebar-foreground">
         <div className="flex items-center gap-2.5 px-5 h-16 border-b border-sidebar-border">
@@ -114,11 +114,30 @@ export function AppShell() {
       </aside>
 
       {/* 主内容区域 */}
-      <div className="flex-1 md:pl-60 min-w-0 flex flex-col">
+      <div className="flex-1 md:pl-60 min-w-0 max-w-full flex flex-col">
+        {/* 移动端顶部栏 */}
+        <header className="md:hidden sticky top-0 z-30 h-12 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-4 flex items-center justify-between gap-2">
+          <Link to="/" className="flex items-center gap-2 min-w-0">
+            <div className="size-7 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs shrink-0">
+              医
+            </div>
+            <span className="font-semibold text-sm truncate">家庭医生</span>
+          </Link>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 text-muted-foreground shrink-0"
+            onClick={cycleTheme}
+            aria-label={`切换主题（当前：${themeLabel}）`}
+          >
+            <ThemeIcon className="size-4" />
+          </Button>
+        </header>
+
         <main
           className={cn(
             "flex-1 w-full max-w-6xl mx-auto px-4 py-4 md:px-8 md:py-6",
-            !hideMobileNav && "pb-20 md:pb-8",
+            !hideMobileNav && "pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-8",
           )}
         >
           <Outlet />
@@ -129,7 +148,7 @@ export function AppShell() {
       {!hideMobileNav && (
         <nav
           aria-label="底部导航"
-          className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_10px_rgba(0,0,0,0.12)]"
         >
           <div className="grid grid-cols-5 h-16">
             {NAV_ITEMS.map(({ to, label, icon: Icon, match }) => {

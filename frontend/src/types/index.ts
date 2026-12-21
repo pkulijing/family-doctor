@@ -331,3 +331,14 @@ export function statusBadgeVariant(
       return "success";
   }
 }
+
+export function formatIndicatorValue(valueText: string, unit?: string | null): string {
+  const text = valueText.trim();
+  const u = unit?.trim();
+  return u ? `${text} ${u}` : text;
+}
+
+export function isLongIndicatorValue(valueText: string, unit?: string | null): boolean {
+  const formatted = formatIndicatorValue(valueText, unit);
+  return formatted.includes("\n") || formatted.length > 16;
+}

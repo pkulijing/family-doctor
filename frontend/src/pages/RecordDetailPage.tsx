@@ -18,14 +18,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   type AIParseResult,
   formatFileSize,
+  formatIndicatorValue,
   INDICATOR_CATEGORIES,
   INDICATOR_STATUS_LABELS,
   type Indicator,
   type IndicatorInput,
   type IndicatorStatus,
+  isLongIndicatorValue,
   type MedicalRecordDetail,
   RECORD_TYPE_LABELS,
   statusBadgeVariant,
@@ -295,7 +298,7 @@ export function RecordDetailPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <Button variant="ghost" size="icon" onClick={() => navigate(-1)} aria-label="返回">
             <ArrowLeft className="size-4" />
           </Button>
@@ -357,7 +360,7 @@ export function RecordDetailPage() {
         >
           <Card>
             <CardContent className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
-              <div>
+              <div className="min-w-0 break-words">
                 <div className="text-xs text-muted-foreground">家庭成员</div>
                 <Link
                   to={`/members/${record.member_id}`}
@@ -366,23 +369,23 @@ export function RecordDetailPage() {
                   {record.member_name}
                 </Link>
               </div>
-              <div>
+              <div className="min-w-0 break-words">
                 <div className="text-xs text-muted-foreground">日期</div>
                 <div className="font-medium">{record.visit_date ?? "未填写"}</div>
               </div>
-              <div>
+              <div className="min-w-0 break-words">
                 <div className="text-xs text-muted-foreground">医院</div>
                 <div className="font-medium">{record.hospital ?? "未填写"}</div>
               </div>
-              <div>
+              <div className="min-w-0 break-words">
                 <div className="text-xs text-muted-foreground">科室</div>
                 <div className="font-medium">{record.department ?? "未填写"}</div>
               </div>
-              <div>
+              <div className="min-w-0 break-words">
                 <div className="text-xs text-muted-foreground">医生</div>
                 <div className="font-medium">{record.doctor ?? "未填写"}</div>
               </div>
-              <div>
+              <div className="min-w-0 break-words">
                 <div className="text-xs text-muted-foreground">异常指标</div>
                 <div className="font-medium">{record.abnormal_count} 项</div>
               </div>
@@ -440,28 +443,12 @@ export function RecordDetailPage() {
                 <p className="text-sm text-muted-foreground text-center py-6">暂无结构化指标</p>
               ) : (
                 <div className="divide-y">
-                  {record.indicators.map((ind) => (
-                    <div
-                      key={ind.id}
-                      className="py-2.5 flex items-center justify-between gap-2 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <Link
-                          to={`/indicators?member_id=${encodeURIComponent(ind.member_id)}&name=${encodeURIComponent(ind.canonical_name)}`}
-                          className="font-medium hover:text-primary hover:underline truncate block"
-                        >
-                          {ind.canonical_name}
-                        </Link>
-                        <div className="text-xs text-muted-foreground">
-                          {ind.category}
-                          {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-semibold">
-                          {ind.value_text} {ind.unit ?? ""}
-                        </span>
-                        <Badge variant={statusBadgeVariant(ind.status)}>
+                  {record.indicators.map((ind) => {
+                    const valueDisplay = formatIndicatorValue(ind.value_text, ind.unit);
+                    const isLong = isLongIndicatorValue(ind.value_text, ind.unit);
+                    const actionButtons = (
+                      <>
+                        <Badge variant={statusBadgeVariant(ind.status)} className="shrink-0">
                           {INDICATOR_STATUS_LABELS[ind.status]}
                         </Badge>
                         <Button
@@ -482,9 +469,58 @@ export function RecordDetailPage() {
                         >
                           <Trash2 className="size-3.5" />
                         </Button>
+                      </>
+                    );
+
+                    if (isLong) {
+                      return (
+                        <div key={ind.id} className="py-2.5 space-y-1.5 text-sm min-w-0">
+                          <div className="flex items-start justify-between gap-2 min-w-0">
+                            <div className="min-w-0 flex-1">
+                              <Link
+                                to={`/indicators?member_id=${encodeURIComponent(ind.member_id)}&name=${encodeURIComponent(ind.canonical_name)}`}
+                                className="font-medium hover:text-primary hover:underline truncate block"
+                              >
+                                {ind.canonical_name}
+                              </Link>
+                              <div className="text-xs text-muted-foreground break-words">
+                                {ind.category}
+                                {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">{actionButtons}</div>
+                          </div>
+                          <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                            {valueDisplay}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={ind.id}
+                        className="py-2.5 flex items-center justify-between gap-2 text-sm min-w-0"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            to={`/indicators?member_id=${encodeURIComponent(ind.member_id)}&name=${encodeURIComponent(ind.canonical_name)}`}
+                            className="font-medium hover:text-primary hover:underline truncate block"
+                          >
+                            {ind.canonical_name}
+                          </Link>
+                          <div className="text-xs text-muted-foreground truncate">
+                            {ind.category}
+                            {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-semibold">{valueDisplay}</span>
+                          {actionButtons}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </CardContent>
@@ -659,12 +695,22 @@ export function RecordDetailPage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label htmlFor="quick-ind-val">结果值</Label>
-                <Input
-                  id="quick-ind-val"
-                  value={indVal}
-                  onChange={(e) => setIndVal(e.target.value)}
-                  required
-                />
+                {indVal.length > 24 || indVal.includes("\n") ? (
+                  <Textarea
+                    id="quick-ind-val"
+                    rows={3}
+                    value={indVal}
+                    onChange={(e) => setIndVal(e.target.value)}
+                    required
+                  />
+                ) : (
+                  <Input
+                    id="quick-ind-val"
+                    value={indVal}
+                    onChange={(e) => setIndVal(e.target.value)}
+                    required
+                  />
+                )}
               </div>
               <div className="space-y-1">
                 <Label htmlFor="quick-ind-unit">单位</Label>
