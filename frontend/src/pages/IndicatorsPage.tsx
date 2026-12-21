@@ -1,0 +1,337 @@
+import { Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+
+import { membersApi } from "@/api/client";
+import { IndicatorTrendChart } from "@/components/IndicatorTrendChart";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import {
+  INDICATOR_STATUS_LABELS,
+  type IndicatorTrend,
+  type Member,
+  type MemberIndicatorsSummary,
+  statusBadgeVariant,
+} from "@/types";
+
+export function IndicatorsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialMemberParam = useRef(searchParams.get("member_id") ?? "");
+  const initialNameParam = useRef(searchParams.get("name") ?? "");
+
+  const [members, setMembers] = useState<Member[]>([]);
+  const [memberId, setMemberId] = useState(initialMemberParam.current);
+  const [selectedName, setSelectedName] = useState(initialNameParam.current);
+  const [summary, setSummary] = useState<MemberIndicatorsSummary | null>(null);
+  const [trend, setTrend] = useState<IndicatorTrend | null>(null);
+  const [trendError, setTrendError] = useState<string | null>(null);
+  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    membersApi
+      .list()
+      .then((list) => {
+        if (!active) return;
+        setMembers(list);
+        if (!initialMemberParam.current && list.length > 0) {
+          setMemberId((prev) => prev || list[0].id);
+        } else if (list.length === 0) {
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "加载成员列表失败");
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!memberId) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    // 切换成员时先清空旧成员指标，防止请求失败时错显上一位家人数据
+    setSummary(null);
+    setTrend(null);
+    setTrendError(null);
+    membersApi
+      .getIndicators(memberId)
+      .then((data) => {
+        if (!active) return;
+        setSummary(data);
+        setSelectedName((prev) => {
+          const exists =
+            prev && data.groups.some((g) => g.items.some((item) => item.canonical_name === prev));
+          if (exists) return prev;
+          const first = data.abnormal[0] ?? data.groups[0]?.items[0];
+          return first?.canonical_name ?? "";
+        });
+      })
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : "加载指标汇总失败");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [memberId]);
+
+  useEffect(() => {
+    if (!memberId || !selectedName) {
+      setTrend(null);
+      setTrendError(null);
+      return;
+    }
+    let active = true;
+    setTrendError(null);
+    membersApi
+      .getIndicatorTrend(memberId, selectedName)
+      .then((data) => {
+        if (active) setTrend(data);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setTrend(null);
+        setTrendError(err instanceof Error ? err.message : "加载指标趋势失败");
+      });
+    return () => {
+      active = false;
+    };
+  }, [memberId, selectedName]);
+
+  const handleSelectIndicator = (name: string) => {
+    setSelectedName(name);
+    setSearchParams({ member_id: memberId, name }, { replace: true });
+  };
+
+  const handleSelectMember = (nextId: string) => {
+    setMemberId(nextId);
+    setSelectedName("");
+    setSearchParams({ member_id: nextId }, { replace: true });
+  };
+
+  const kw = query.trim().toLowerCase();
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">体检指标与历年趋势</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            跨医院自动归并同义指标，直观追踪历年变化与正常参考区间
+          </p>
+        </div>
+      </div>
+
+      {/* 筛选控制条 */}
+      <Card>
+        <CardContent className="flex flex-wrap items-end gap-4">
+          <div className="space-y-1 min-w-[160px]">
+            <Label htmlFor="ind-page-member" className="text-xs text-muted-foreground">
+              家庭成员
+            </Label>
+            <select
+              id="ind-page-member"
+              value={memberId}
+              onChange={(e) => handleSelectMember(e.target.value)}
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1 flex-1 min-w-[180px]">
+            <Label htmlFor="ind-page-q" className="text-xs text-muted-foreground">
+              搜索指标名
+            </Label>
+            <div className="relative">
+              <Search className="size-4 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Input
+                id="ind-page-q"
+                placeholder="如：空腹血糖 / ALT / 胆固醇"
+                className="pl-8"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 h-9">
+            <Switch
+              id="ind-page-abnormal"
+              checked={onlyAbnormal}
+              onCheckedChange={setOnlyAbnormal}
+            />
+            <Label htmlFor="ind-page-abnormal">仅看异常</Label>
+          </div>
+        </CardContent>
+      </Card>
+
+      {error && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="h-64 rounded-xl bg-muted animate-pulse" />
+      ) : members.length === 0 ? (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-muted-foreground">
+            请先在「成员」页添加家庭成员。
+          </CardContent>
+        </Card>
+      ) : !summary || summary.total_count === 0 ? (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-muted-foreground">
+            该成员暂无体检指标数据，请先上传体检报告或录入检验指标。
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* 左栏：分类指标列表 */}
+          <div className="lg:col-span-5 space-y-3">
+            {summary.groups.map((group) => {
+              const items = group.items.filter((ind) => {
+                if (onlyAbnormal && ind.status === "normal") return false;
+                if (!kw) return true;
+                return (
+                  ind.canonical_name.toLowerCase().includes(kw) ||
+                  ind.name.toLowerCase().includes(kw) ||
+                  (ind.code ?? "").toLowerCase().includes(kw)
+                );
+              });
+              if (items.length === 0) return null;
+              return (
+                <Card key={group.category}>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm">{group.category}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="divide-y">
+                    {items.map((ind) => {
+                      const active = ind.canonical_name === selectedName;
+                      return (
+                        <button
+                          key={ind.id}
+                          type="button"
+                          onClick={() => handleSelectIndicator(ind.canonical_name)}
+                          className={`w-full py-2 px-2 rounded flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                            active ? "bg-primary/10" : "hover:bg-accent/50"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium truncate">{ind.canonical_name}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {ind.measured_at ?? "近期"}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-sm font-semibold">
+                              {ind.value_text} {ind.unit ?? ""}
+                            </span>
+                            <Badge variant={statusBadgeVariant(ind.status)}>
+                              {INDICATOR_STATUS_LABELS[ind.status]}
+                            </Badge>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+
+          {/* 右栏：历年趋势图与明细 */}
+          <div className="lg:col-span-7 lg:sticky lg:top-6 space-y-4">
+            {trendError ? (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                {trendError}
+              </div>
+            ) : trend ? (
+              <Card>
+                <CardHeader>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-lg">{trend.canonical_name}</CardTitle>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        {trend.category} · 共 {trend.points.length} 次记录
+                        {trend.unit ? ` · 单位：${trend.unit}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <IndicatorTrendChart
+                    key={trend.canonical_name}
+                    points={trend.points}
+                    unit={trend.unit}
+                  />
+
+                  <div className="space-y-2">
+                    <div className="text-sm font-medium">历史检测明细</div>
+                    <div className="divide-y rounded-lg border">
+                      {trend.points
+                        .slice()
+                        .reverse()
+                        .map((p) => (
+                          <div
+                            key={p.id}
+                            className="px-3 py-2 flex items-center justify-between gap-2 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium">
+                                {p.measured_at}
+                                {p.hospital ? ` · ${p.hospital}` : ""}
+                              </div>
+                              <Link
+                                to={`/records/${p.record_id}`}
+                                className="text-xs text-primary hover:underline"
+                              >
+                                {p.record_title ?? "查看原报告"}
+                              </Link>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-semibold">
+                                {p.value_text} {p.unit ?? ""}
+                              </span>
+                              <Badge variant={statusBadgeVariant(p.status)}>
+                                {INDICATOR_STATUS_LABELS[p.status]}
+                              </Badge>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ) : (
+              <Card>
+                <CardContent className="py-12 text-center text-sm text-muted-foreground">
+                  点击左侧任意指标查看历年变化曲线
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

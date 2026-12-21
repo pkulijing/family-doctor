@@ -1,0 +1,22 @@
+services:
+  family-doctor:
+    build: .
+    container_name: family-doctor
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/app/data
+      - STATIC_DIR=/app/frontend/dist
+      - HOST=0.0.0.0
+      - PORT=8080
+      # 可选：也可以启动后直接在网页「系统设置」中配置（网页配置优先）
+      # - AI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+      # - AI_API_KEY=your_api_key_here
+      # - AI_MODEL=qwen-plus
+      # - AI_VISION_MODEL=qwen-vl-max
+      # - AI_TIMEOUT_SECONDS=90
+      # - AI_MAX_PDF_PAGES=12
+    volumes:
+      - ./data:/app/data

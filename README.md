@@ -1,109 +1,74 @@
-# 家庭医生 - 家庭医疗记录管理系统
+# 家庭医生（family-doctor）
 
-一个用于管理家庭成员医疗记录的应用，支持记录就诊信息、上传医疗单据、记录症状等功能。
+面向家庭内网 / Tailscale 隔离环境的家庭健康档案管理系统：统一电子化管理全家的体检报告、就诊记录、历年体检指标趋势、症状日记与用药记录，支持 PDF 在线分页预览、兼容 OpenAI 协议的 AI / OCR 智能解析与单容器 NAS 部署。
 
-## 功能特点
+## 核心能力
 
-- **家庭成员管理**: 添加、编辑家庭成员信息（姓名、关系、血型、过敏史等）
-- **医疗记录**: 记录处方、检查结果、诊断报告、体检报告等
-- **图片上传**: 拍照上传医疗单据
-- **症状日记**: 随时记录不适症状，包含严重程度、部位等
-- **时间线视图**: 按时间查看每个成员的医疗记录
+- **单容器零外部依赖**：Python FastAPI + 内置 SQLite（WAL 模式）+ React 19 前端同源托管，只需挂载一个 `data/` 目录即可持久化数据库与全部附件。
+- **体检报告 PDF 全流程**：支持多文件上传（图片 + 最大 50MB PDF），移动端与桌面端均通过 `pdfjs-dist` 一致分页预览、缩放与下载；编辑或删除记录时同步清理磁盘文件。
+- **AI / OCR 双通道识别**：兼容 OpenAI Chat Completions 协议（OpenAI / 通义千问 / DeepSeek / 局域网 Ollama 等）。文字型 PDF 提取正文走文本通道，扫描型 PDF 渲染图片走视觉通道，识别后回填表单供人工校对入库。未配置 AI 时全部手动录入与查看功能完整可用。
+- **体检指标归并与历年趋势**：内置 60+ 常见中文体检指标别名归并表，跨医院连续对比历年曲线（含正常参考区间阴影带、异常点高亮与原报告回跳）。
+- **自适应交互与深色主题**：手机端底部 5 Tab 导航，桌面端（≥768px）左侧导航 + 宽屏双栏对照预览 PDF；默认深色主题，支持浅色 / 跟随系统切换。
+- **便捷备份**：系统设置页支持 SQLite `VACUUM INTO` 一致性热备份 `.db` 下载，以及不含任何 API Key 的 JSON 数据导出。
 
-## 技术栈
+## NAS Docker Compose 一键部署
 
-- **前端**: React 18 + TypeScript + Vite + Ant Design Mobile
-- **后端**: Node.js + Express
-- **数据库**: JSON 文件存储 (lowdb)
+1. 在 NAS 上准备项目目录并确认 `docker-compose.yml` 所在位置。
+2. 构建并启动容器：
 
-## 快速开始
+   ```bash
+   docker compose up -d --build
+   ```
 
-### 1. 安装依赖
+3. 浏览器访问：`http://<NAS-IP>:8080`
+4. 数据与备份：
+   - 全部数据位于挂载目录 `./data/`：包含 `family-doctor.db` 与 `uploads/`（图片与 PDF 原件）。
+   - 定期复制 `./data/` 或在网页「系统设置」点击下载 `.db` 热备份即可完成备份与迁移。
+5. AI 接口配置（可选）：
+   - 推荐直接打开网页「系统设置」选择预设模板填写并测试连接（网页配置优先于环境变量，API Key 始终脱敏显示）。
+   - 也可在 `docker-compose.yml` 的 `environment` 中取消注释 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 等变量。
+
+> [!NOTE]
+> 本项目默认面向家庭局域网 / Tailscale 等隔离网络，未开启登录鉴权，请勿直接暴露至公网。
+
+## 本地开发
 
 ```bash
-# 一键安装所有依赖
-npm run install:all
+# 1. 后端（默认 http://127.0.0.1:8080）
+uv sync
+uv run uvicorn family_doctor.main:app --reload --host 0.0.0.0 --port 8080
 
-# 或分别安装
-cd server && npm install
-cd ../client && npm install
-```
-
-### 2. 启动开发服务器
-
-```bash
-# 同时启动前后端
+# 2. 前端（开发态代理 /api 与 /uploads 到 127.0.0.1:8080）
+cd frontend
+npm install
 npm run dev
-
-# 或分别启动
-# 终端1 - 后端 (端口 3001)
-cd server && npm run dev
-
-# 终端2 - 前端 (端口 5173)
-cd client && npm run dev
 ```
 
-### 3. 访问应用
+### 质量门禁
 
-打开浏览器访问: http://localhost:5173
+```bash
+# 后端
+uv run ruff check .
+uv run pytest
 
-## 项目结构
-
-```
-family-doctor/
-├── client/                 # 前端代码
-│   ├── src/
-│   │   ├── api/           # API 请求
-│   │   ├── components/    # 通用组件
-│   │   ├── pages/         # 页面组件
-│   │   ├── stores/        # 状态管理 (Zustand)
-│   │   └── types/         # TypeScript 类型定义
-│   └── package.json
-├── server/                 # 后端代码
-│   ├── models/            # 数据模型
-│   ├── routes/            # API 路由
-│   ├── uploads/           # 上传文件存储
-│   └── package.json
-└── package.json
+# 前端
+cd frontend
+npm run lint && npm run typecheck && npm run test && npm run build
 ```
 
-## API 接口
+## 环境变量
 
-### 成员管理
-- `GET /api/members` - 获取所有成员
-- `POST /api/members` - 添加成员
-- `PUT /api/members/:id` - 更新成员
-- `DELETE /api/members/:id` - 删除成员
-- `GET /api/members/:id/records` - 获取成员的医疗记录
+模板见 [`.env.example`](./.env.example)，本地真实配置放 `.env.local`（已被 `.gitignore` 忽略）。
 
-### 医疗记录
-- `GET /api/records` - 获取所有记录
-- `POST /api/records` - 添加记录（支持图片上传）
-- `GET /api/records/:id` - 获取记录详情
-- `DELETE /api/records/:id` - 删除记录
-
-### 症状日志
-- `GET /api/symptoms` - 获取症状日志
-- `POST /api/symptoms` - 添加症状记录
-- `DELETE /api/symptoms/:id` - 删除症状记录
-
-## 后续开发计划
-
-### OCR 识别功能
-需要接入 OCR API 来识别医疗单据。推荐方案:
-- **腾讯云 OCR**: 有医疗票据识别专用接口
-- **百度云 OCR**: 通用文字识别
-
-### 转为微信小程序
-1. 安装 Taro CLI: `npm install -g @tarojs/cli`
-2. 使用 Taro 重构前端代码（支持 React 语法）
-3. 注册微信小程序账号获取 AppID
-4. 使用微信开发者工具编译和发布
-
-### 数据同步
-- 可以接入云数据库实现多设备同步
-- 或使用微信云开发
-
-## 许可证
-
-MIT
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DATA_DIR` | `./data` | SQLite 数据库与上传附件根目录 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `PORT` | `8080` | 监听端口 |
+| `STATIC_DIR` | 自动探测 `frontend/dist` | 前端构建产物目录 |
+| `AI_BASE_URL` | 空 | OpenAI 兼容接口地址 |
+| `AI_API_KEY` | 空 | API 密钥（网页返回时始终脱敏） |
+| `AI_MODEL` | 空 | 文本/主模型名称 |
+| `AI_VISION_MODEL` | 空 | 视觉模型名称（留空沿用主模型） |
+| `AI_TIMEOUT_SECONDS` | `90` | 单次 AI 请求超时秒数（5–600） |
+| `AI_MAX_PDF_PAGES` | `12` | 扫描型 PDF 最大渲染解析页数（1–100） |
