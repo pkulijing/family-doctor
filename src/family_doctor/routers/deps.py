@@ -82,6 +82,22 @@ def serialize_indicator(row: sqlite3.Row) -> dict[str, Any]:
         "raw_unit": row["raw_unit"] if "raw_unit" in keys else None,
         "raw_ref_range": row["raw_ref_range"] if "raw_ref_range" in keys else None,
         "source_group_id": row["source_group_id"] if "source_group_id" in keys else None,
+        "record_type": row["record_type"] if "record_type" in keys else None,
+        "record_count": (
+            int(row["record_count"])
+            if "record_count" in keys and row["record_count"] is not None
+            else None
+        ),
+        "report_count": (
+            int(row["report_count"])
+            if "report_count" in keys and row["report_count"] is not None
+            else None
+        ),
+        "visit_count": (
+            int(row["visit_count"])
+            if "visit_count" in keys and row["visit_count"] is not None
+            else None
+        ),
         "created_at": row["created_at"],
     }
 
@@ -317,6 +333,7 @@ def insert_indicators(
     default_measured_at: str | None,
     items: Sequence[IndicatorInput | dict[str, Any]],
     member_gender: str | None = None,
+    respect_category_override: bool = True,
 ) -> None:
     gender = member_gender if member_gender is not None else _get_member_gender(conn, member_id)
     for raw_item in items:
@@ -327,6 +344,14 @@ def insert_indicators(
         )
         # 已携带 source_group_id 的条目来自前置拆分（ai_parser / 合并 / 详情页保留旧指标），严禁再按 raw_* 二次拆分
         is_presplit = bool(item.source_group_id and item.source_group_id.strip())
+        # 已换算条目若从表单回传且保留了旧 raw_*，走已规整列避免再次触发 converted=True 覆盖人工 status
+        is_preconverted = bool(
+            item.raw_value_text is not None
+            and (
+                item.raw_value_text.strip() != item.value_text.strip()
+                or (item.raw_unit or "").strip().lower() != (item.unit or "").strip().lower()
+            )
+        )
         expanded = expand_and_normalize_indicator(
             name=item.name,
             value_text=item.value_text,
@@ -345,7 +370,8 @@ def insert_indicators(
             source_group_id=item.source_group_id,
             canonical_name_override=item.canonical_name,
             allow_split=not is_presplit,
-            prefer_raw=not is_presplit,
+            prefer_raw=not (is_presplit or is_preconverted),
+            category_override=item.category if respect_category_override else None,
         )
         measured_at = (
             item.measured_at.strip()

@@ -4,8 +4,10 @@ import pytest
 
 from family_doctor.services.indicator_normalizer import (
     INDICATOR_ALIASES,
+    build_indicator_dedupe_key,
     evaluate_indicator_status,
     expand_and_normalize_indicator,
+    is_acute_visit_sign,
     normalize_category,
     normalize_indicator_name,
     parse_numeric_value,
@@ -371,3 +373,108 @@ def test_review_round1_regressions() -> None:
     assert bp_rev[1].canonical_code == "BP_DBP" and bp_rev[1].value_num == 80.0
     assert bp_rev[0].ref_range == "90-140"
     assert bp_rev[1].ref_range == "60-90"
+
+
+def test_scan_text_negation_acute_signs_rr_code_and_dedupe_key() -> None:
+    # 1. scan_text 否定剥离覆盖结石/返流/肌瘤与并列否定及“未检出”
+    assert (
+        evaluate_indicator_status(None, "双肾未见结石及积液", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "各瓣膜未见返流", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "未检出异常", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "未检出钙化", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "子宫未见肌瘤", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "双肾结石，未见积液", None, None, None, value_type="text")
+        == "abnormal"
+    )
+    assert (
+        evaluate_indicator_status(
+            None, "左叶囊性结节 0.2×0.15cm，未见血流信号", None, None, None, value_type="text"
+        )
+        == "abnormal"
+    )
+
+    # 2. is_acute_visit_sign 过滤急性查体体征/病史，但保护目录内置项与数值测量项
+    assert is_acute_visit_sign(name="左胁腹压痛", value_text="阳性") is True
+    assert is_acute_visit_sign(name="左胁腹叩痛", value_text="阳性") is True
+    assert is_acute_visit_sign(name="胸廓挤压征", value_text="阳性") is True
+    assert is_acute_visit_sign(name="既往史", value_text="否认高血压") is True
+    assert is_acute_visit_sign(name="压痛评分", value_text="3", value_num=3.0) is False
+    assert is_acute_visit_sign(name="心率", value_text="72", canonical_code="PHY_HR") is False
+    assert (
+        is_acute_visit_sign(name="左眼眼压", value_text="15", canonical_code="EYE_IOP_L") is False
+    )
+    assert (
+        is_acute_visit_sign(
+            name="左眼矫正视力", value_text="0.8", canonical_code="VISION_CORRECTED_L"
+        )
+        is False
+    )
+
+    # 3. PHY_RR 与 ECG_RR 不再在 INDICATOR_ALIASES["rr"] 上冲突覆盖
+    rr_phy = expand_and_normalize_indicator(name="RR", value_text="16", unit="次/分")[0]
+    assert rr_phy.canonical_code == "PHY_RR"
+    rr_ecg = expand_and_normalize_indicator(name="RR间期", value_text="0.85", unit="s")[0]
+    assert rr_ecg.canonical_code == "ECG_RR"
+
+    # 4. 公共去重键兼容括号前主数值抽取，但不误撞 "120/80 (坐位)" 与 "120/70 (坐位)"
+    assert build_indicator_dedupe_key("右眼前表面最大曲率", 47.5, "47.50", "D") == (
+        build_indicator_dedupe_key("右眼前表面最大曲率", None, "47.50 (7.11 mm)", "D")
+    )
+    assert build_indicator_dedupe_key("血压", None, "120/80 (坐位)", "mmHg") != (
+        build_indicator_dedupe_key("血压", None, "120/70 (坐位)", "mmHg")
+    )
+
+    # 5. scan_text 支持“异常+病灶词”及脂肪肝/错构瘤/动脉硬化否定剥离
+    assert (
+        evaluate_indicator_status(None, "前列腺未见异常钙化", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(
+            None, "甲状腺未见明显异常结节", None, None, None, value_type="text"
+        )
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "肝脏未见明显脂肪肝", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "双肾未见错构瘤", None, None, None, value_type="text")
+        == "normal"
+    )
+    assert (
+        evaluate_indicator_status(None, "颈动脉未见动脉硬化", None, None, None, value_type="text")
+        == "normal"
+    )
+
+    # 6. category_override 仅接受 18 个固定标准大类
+    glu_non_std = expand_and_normalize_indicator(
+        name="空腹血糖",
+        value_text="5.6",
+        unit="mmol/L",
+        category_override="糖尿病筛查",
+    )[0]
+    assert glu_non_std.category == "血糖"
+    glu_std = expand_and_normalize_indicator(
+        name="空腹血糖",
+        value_text="5.6",
+        unit="mmol/L",
+        category_override="电解质与生化",
+    )[0]
+    assert glu_std.category == "电解质与生化"

@@ -637,8 +637,148 @@ describe("核心页面冒烟渲染", () => {
 
   it("IndicatorsPage 渲染指标列表与趋势图", async () => {
     renderPage(<IndicatorsPage />, "/indicators");
-    await waitFor(() => expect(screen.getByText("体检指标与历年趋势")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("健康指标与趋势")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("trend-selected-detail")).toBeInTheDocument());
+  });
+
+  it("IndicatorsPage 支持三栏分流切换（常规体检 / 专科随访 / 单次就诊检查）并展示来源徽章", async () => {
+    const checkupItem = {
+      ...mockAbnormal[0],
+      id: "c1",
+      canonical_name: "左眼矫正视力",
+      name: "左眼矫正视力",
+      category: "眼科检查",
+      value_num: 0.8,
+      value_text: "0.8",
+      unit: null,
+      status: "normal",
+      record_type: "diagnosis",
+      record_count: 3,
+      report_count: 1,
+      visit_count: 2,
+    };
+    const followupOnlyItem = {
+      ...mockAbnormal[0],
+      id: "f1",
+      canonical_name: "角膜后沉着物 (KP)",
+      name: "KP",
+      category: "眼科检查",
+      value_num: null,
+      value_text: "(-)",
+      unit: null,
+      status: "normal",
+      record_type: "diagnosis",
+      record_count: 2,
+      report_count: 0,
+      visit_count: 2,
+    };
+    const visitOnceItem = {
+      ...mockAbnormal[0],
+      id: "v1",
+      canonical_name: "左胁腹压痛",
+      name: "左胁腹压痛",
+      category: "体格检查",
+      value_num: null,
+      value_text: "阳性",
+      unit: null,
+      status: "abnormal",
+      record_type: "diagnosis",
+      record_count: 1,
+      report_count: 0,
+      visit_count: 1,
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url.startsWith("/api/members/m1/indicators/trend")) {
+        body = {
+          member_id: "m1",
+          canonical_name: "左眼矫正视力",
+          code: null,
+          category: "眼科检查",
+          value_type: "numeric",
+          unit: null,
+          points: [
+            {
+              id: "pt-r",
+              record_id: "r1",
+              record_title: "2025年度体检",
+              record_type: "report",
+              hospital: "爱康国宾",
+              measured_at: "2025-11-01",
+              value_num: 1.0,
+              value_text: "1.0",
+              unit: null,
+              ref_low: null,
+              ref_high: null,
+              ref_range: null,
+              status: "normal",
+              notes: null,
+            },
+            {
+              id: "pt-d",
+              record_id: "r2",
+              record_title: "眼科门诊病历",
+              record_type: "diagnosis",
+              hospital: "北医三院",
+              measured_at: "2026-03-10",
+              value_num: 0.8,
+              value_text: "0.8",
+              unit: null,
+              ref_low: null,
+              ref_high: null,
+              ref_range: null,
+              status: "normal",
+              notes: null,
+            },
+          ],
+        };
+      } else if (url.startsWith("/api/members/m1/indicators")) {
+        body = {
+          member_id: "m1",
+          total_count: 3,
+          abnormal_count: 0,
+          categories: ["眼科检查", "体格检查"],
+          abnormal: [],
+          groups: [
+            { category: "眼科检查", items: [checkupItem, followupOnlyItem] },
+            { category: "体格检查", items: [visitOnceItem] },
+          ],
+          checkup_count: 1,
+          followup_count: 2,
+          visit_once_count: 1,
+          checkup_groups: [{ category: "眼科检查", items: [checkupItem] }],
+          followup_groups: [{ category: "眼科检查", items: [checkupItem, followupOnlyItem] }],
+          visit_once_groups: [{ category: "体格检查", items: [visitOnceItem] }],
+        };
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    renderPage(<IndicatorsPage />, "/indicators");
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "常规体检 (1)" })).toBeInTheDocument(),
+    );
+    expect(screen.getByText("体检+门诊")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText("实心点：体检 · 虚线环：门诊复查")).toBeInTheDocument(),
+    );
+
+    const followupTab = screen.getByRole("tab", { name: "专科随访 (2)" });
+    fireEvent.mouseDown(followupTab);
+    fireEvent.click(followupTab);
+    await waitFor(() => expect(screen.getByText("角膜后沉着物 (KP)")).toBeInTheDocument());
+
+    const onceTab = screen.getByRole("tab", { name: "单次就诊检查 (1)" });
+    fireEvent.mouseDown(onceTab);
+    fireEvent.click(onceTab);
+    await waitFor(() => expect(screen.getByText("左胁腹压痛")).toBeInTheDocument());
   });
 
   it("SettingsPage 渲染 AI 设置、主题与备份下载", async () => {
@@ -921,7 +1061,7 @@ describe("核心页面冒烟渲染", () => {
     );
 
     await waitFor(() => expect(screen.getByText("张三 的健康档案")).toBeInTheDocument());
-    const tab = screen.getByRole("tab", { name: /体检指标/ });
+    const tab = screen.getByRole("tab", { name: /健康指标/ });
     fireEvent.mouseDown(tab);
     fireEvent.click(tab);
 

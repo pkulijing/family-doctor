@@ -92,6 +92,10 @@ export interface Indicator {
   raw_unit?: string | null;
   raw_ref_range?: string | null;
   source_group_id?: string | null;
+  record_type?: RecordType | null;
+  record_count?: number | null;
+  report_count?: number | null;
+  visit_count?: number | null;
   created_at: string;
 }
 
@@ -100,6 +104,8 @@ export interface IndicatorGroup {
   items: Indicator[];
 }
 
+export type IndicatorScope = "checkup" | "followup" | "visit_once";
+
 export interface MemberIndicatorsSummary {
   member_id: string;
   total_count: number;
@@ -107,12 +113,19 @@ export interface MemberIndicatorsSummary {
   categories: string[];
   abnormal: Indicator[];
   groups: IndicatorGroup[];
+  checkup_count?: number;
+  followup_count?: number;
+  visit_once_count?: number;
+  checkup_groups?: IndicatorGroup[];
+  followup_groups?: IndicatorGroup[];
+  visit_once_groups?: IndicatorGroup[];
 }
 
 export interface IndicatorTrendPoint {
   id: string;
   record_id: string;
   record_title: string | null;
+  record_type?: RecordType | null;
   hospital: string | null;
   measured_at: string;
   name?: string | null;
@@ -585,4 +598,35 @@ export function extractClinicalHighlights(text: string): string[] {
     }
   }
   return hits;
+}
+
+export function indicatorSourceLabel(recordType?: RecordType | null): "体检" | "门诊" | null {
+  if (!recordType) return null;
+  return recordType === "report" ? "体检" : "门诊";
+}
+
+export function getSummaryGroupsForScope(
+  summary: MemberIndicatorsSummary,
+  scope: IndicatorScope,
+): IndicatorGroup[] {
+  if (scope === "checkup") {
+    return summary.checkup_groups !== undefined ? summary.checkup_groups : summary.groups;
+  }
+  if (scope === "followup") {
+    return summary.followup_groups ?? [];
+  }
+  return summary.visit_once_groups ?? [];
+}
+
+export function getSummaryCountForScope(
+  summary: MemberIndicatorsSummary,
+  scope: IndicatorScope,
+): number {
+  if (scope === "checkup") {
+    return summary.checkup_count !== undefined ? summary.checkup_count : summary.total_count;
+  }
+  if (scope === "followup") {
+    return summary.followup_count ?? 0;
+  }
+  return summary.visit_once_count ?? 0;
 }

@@ -160,6 +160,7 @@ def create_indicator(payload: IndicatorCreate, request: Request) -> dict[str, An
             raw_unit=payload.raw_unit,
             raw_ref_range=payload.raw_ref_range,
             source_group_id=payload.source_group_id,
+            category_override=payload.category,
         )
         conn.execute(
             """
@@ -279,30 +280,36 @@ def update_indicator(
             k in data
             for k in ("value_text", "value_num", "ref_range", "ref_low", "ref_high", "unit")
         )
-        was_unit_converted = bool(
-            existing["raw_unit"]
-            and existing["unit"]
-            and str(existing["raw_unit"]).strip().lower() != str(existing["unit"]).strip().lower()
-        )
+        core_edited = name_changed or value_or_ref_changed
         effective_unit = data["unit"] if "unit" in data else existing["unit"]
-        # 编辑弹窗展示与提交均基于已规整列（allow_split=False, prefer_raw=False），避免拆分行串改或旧 raw_unit 二次换算
-        raw_category_to_store = (
-            data["category"]
-            if "category" in data
-            else (None if name_changed else existing["raw_category"])
-        )
-        raw_name_to_store = name if name_changed else existing["raw_name"]
-        raw_value_to_store = value_text if "value_text" in data else existing["raw_value_text"]
-        if "unit" in data:
-            raw_unit_to_store = data["unit"]
-        elif was_unit_converted and ("value_text" in data or "ref_range" in data):
-            raw_unit_to_store = existing["unit"]
+        # 核心字段被编辑时原子重置全部 raw_* 并解除 source_group_id，防止后续重洗/整单保存产生新旧失配
+        if core_edited:
+            raw_category_to_store = (
+                data["category"]
+                if "category" in data
+                else (None if name_changed else existing["category"])
+            )
+            raw_name_to_store = name
+            raw_value_to_store = value_text
+            raw_unit_to_store = effective_unit
+            raw_ref_to_store = ref_range
+            source_group_to_store = None
         else:
+            raw_category_to_store = (
+                data["category"] if "category" in data else existing["raw_category"]
+            )
+            raw_name_to_store = existing["raw_name"]
+            raw_value_to_store = existing["raw_value_text"]
             raw_unit_to_store = existing["raw_unit"]
-        raw_ref_to_store = ref_range if "ref_range" in data else existing["raw_ref_range"]
-        source_group_to_store = (
-            None if (name_changed or value_or_ref_changed) else existing["source_group_id"]
-        )
+            raw_ref_to_store = existing["raw_ref_range"]
+            source_group_to_store = existing["source_group_id"]
+
+        if "category" in data:
+            category_override_to_pass = data["category"]
+        elif not name_changed:
+            category_override_to_pass = existing["category"]
+        else:
+            category_override_to_pass = None
 
         prepared = prepare_indicator_fields(
             name=name,
@@ -326,7 +333,7 @@ def update_indicator(
             source_group_id=source_group_to_store,
             allow_split=False,
             prefer_raw=False,
-            category_override=data.get("category"),
+            category_override=category_override_to_pass,
         )
         conn.execute(
             """
@@ -363,17 +370,65 @@ def update_indicator(
                 indicator_id,
             ),
         )
+        if core_edited and existing["source_group_id"]:
+            _detach_source_group_siblings(
+                conn,
+                record_id=str(existing["record_id"]),
+                source_group_id=str(existing["source_group_id"]),
+                exclude_id=indicator_id,
+            )
         result = _fetch_indicator(conn, indicator_id)
         conn.commit()
         return result
+
+
+def _detach_source_group_siblings(
+    conn: Any,
+    *,
+    record_id: str,
+    source_group_id: str,
+    exclude_id: str | None = None,
+) -> None:
+    """拆分源组一侧被修改或删除后，同步解绑其余兄弟行并固化其已规整快照，防止重洗复活旧值。"""
+    if exclude_id is not None:
+        conn.execute(
+            """
+            UPDATE checkup_indicators
+            SET raw_name = name, raw_category = category, raw_value_text = value_text,
+                raw_unit = unit, raw_ref_range = ref_range, source_group_id = NULL
+            WHERE record_id = ? AND source_group_id = ? AND id != ?
+            """,
+            (record_id, source_group_id, exclude_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE checkup_indicators
+            SET raw_name = name, raw_category = category, raw_value_text = value_text,
+                raw_unit = unit, raw_ref_range = ref_range, source_group_id = NULL
+            WHERE record_id = ? AND source_group_id = ?
+            """,
+            (record_id, source_group_id),
+        )
 
 
 @router.delete("/{indicator_id}", response_model=DeleteOut)
 def delete_indicator(indicator_id: str, request: Request) -> DeleteOut:
     db = get_db(request)
     with db.connect() as conn:
-        cursor = conn.execute("DELETE FROM checkup_indicators WHERE id = ?", (indicator_id,))
-        conn.commit()
-        if cursor.rowcount == 0:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT record_id, source_group_id FROM checkup_indicators WHERE id = ?",
+            (indicator_id,),
+        ).fetchone()
+        if existing is None:
             raise HTTPException(status_code=404, detail="指标不存在")
+        conn.execute("DELETE FROM checkup_indicators WHERE id = ?", (indicator_id,))
+        if existing["source_group_id"]:
+            _detach_source_group_siblings(
+                conn,
+                record_id=str(existing["record_id"]),
+                source_group_id=str(existing["source_group_id"]),
+            )
+        conn.commit()
     return DeleteOut(deleted=True)

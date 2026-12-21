@@ -27,18 +27,49 @@ export function createEmptyIndicator(): EditableIndicator {
   };
 }
 
+const DETACH_RAW_FIELDS: Partial<EditableIndicator> = {
+  raw_name: undefined,
+  raw_category: undefined,
+  raw_value_text: undefined,
+  raw_unit: undefined,
+  raw_ref_range: undefined,
+  source_group_id: undefined,
+};
+
 interface IndicatorEditorProps {
   items: EditableIndicator[];
   onChange: (next: EditableIndicator[]) => void;
 }
 
 export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
-  const updateItem = (key: string, patch: Partial<EditableIndicator>) => {
-    onChange(items.map((item) => (item._key === key ? { ...item, ...patch } : item)));
+  const updateItem = (key: string, patch: Partial<EditableIndicator>, detachGroup = false) => {
+    const target = items.find((item) => item._key === key);
+    const groupId = detachGroup ? target?.source_group_id?.trim() || "" : "";
+    onChange(
+      items.map((item) => {
+        if (item._key === key) {
+          return detachGroup ? { ...item, ...patch, ...DETACH_RAW_FIELDS } : { ...item, ...patch };
+        }
+        if (groupId && item.source_group_id?.trim() === groupId) {
+          return { ...item, ...DETACH_RAW_FIELDS };
+        }
+        return item;
+      }),
+    );
   };
 
   const removeItem = (key: string) => {
-    onChange(items.filter((item) => item._key !== key));
+    const target = items.find((item) => item._key === key);
+    const groupId = target?.source_group_id?.trim() || "";
+    onChange(
+      items
+        .filter((item) => item._key !== key)
+        .map((item) =>
+          groupId && item.source_group_id?.trim() === groupId
+            ? { ...item, ...DETACH_RAW_FIELDS }
+            : item,
+        ),
+    );
   };
 
   return (
@@ -85,18 +116,19 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     placeholder="如：空腹血糖"
                     value={item.name}
                     onChange={(e) =>
-                      updateItem(item._key, {
-                        name: e.target.value,
-                        // 源名称变更时清理旧归并缓存与 raw_*，交由后端按当前表单值重新匹配
-                        canonical_name: undefined,
-                        canonical_code: undefined,
-                        code: undefined,
-                        category: undefined,
-                        value_type: undefined,
-                        raw_name: undefined,
-                        raw_category: undefined,
-                        source_group_id: undefined,
-                      })
+                      updateItem(
+                        item._key,
+                        {
+                          name: e.target.value,
+                          // 源名称变更时清理旧归并缓存与 raw_*，交由后端按当前表单值重新匹配
+                          canonical_name: undefined,
+                          canonical_code: undefined,
+                          code: undefined,
+                          category: undefined,
+                          value_type: undefined,
+                        },
+                        true,
+                      )
                     }
                   />
                 </div>
@@ -109,16 +141,15 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     placeholder="如：5.4 或 阴性"
                     value={item.value_text}
                     onChange={(e) =>
-                      updateItem(item._key, {
-                        value_text: e.target.value,
-                        value_num: undefined,
-                        status: undefined,
-                        // 清空 raw_value_text/raw_unit/raw_ref_range/source_group_id，避免已换算或已拆分行被旧 raw_* 覆盖或二次换算
-                        raw_value_text: undefined,
-                        raw_unit: undefined,
-                        raw_ref_range: undefined,
-                        source_group_id: undefined,
-                      })
+                      updateItem(
+                        item._key,
+                        {
+                          value_text: e.target.value,
+                          value_num: undefined,
+                          status: undefined,
+                        },
+                        true,
+                      )
                     }
                   />
                 </div>
@@ -131,14 +162,15 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     placeholder="如：mmol/L"
                     value={item.unit ?? ""}
                     onChange={(e) =>
-                      updateItem(item._key, {
-                        unit: e.target.value,
-                        value_num: undefined,
-                        status: undefined,
-                        raw_unit: undefined,
-                        raw_value_text: undefined,
-                        raw_ref_range: undefined,
-                      })
+                      updateItem(
+                        item._key,
+                        {
+                          unit: e.target.value,
+                          value_num: undefined,
+                          status: undefined,
+                        },
+                        true,
+                      )
                     }
                   />
                 </div>
@@ -153,15 +185,16 @@ export function IndicatorEditor({ items, onChange }: IndicatorEditorProps) {
                     placeholder="如：3.9-6.1"
                     value={item.ref_range ?? ""}
                     onChange={(e) =>
-                      updateItem(item._key, {
-                        ref_range: e.target.value,
-                        ref_low: undefined,
-                        ref_high: undefined,
-                        status: undefined,
-                        raw_ref_range: undefined,
-                        raw_unit: undefined,
-                        raw_value_text: undefined,
-                      })
+                      updateItem(
+                        item._key,
+                        {
+                          ref_range: e.target.value,
+                          ref_low: undefined,
+                          ref_high: undefined,
+                          status: undefined,
+                        },
+                        true,
+                      )
                     }
                   />
                 </div>

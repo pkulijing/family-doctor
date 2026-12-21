@@ -11,6 +11,7 @@ import {
   type IndicatorPairedSeries,
   type IndicatorTrendPoint,
   type IndicatorValueType,
+  indicatorSourceLabel,
   isAbnormalStatus,
   statusBadgeVariant,
 } from "@/types";
@@ -121,6 +122,19 @@ function PairedMultiSeriesChart({
       }
     }
     return [...set].sort();
+  }, [normalizedSeries]);
+
+  const hasMixedSource = useMemo(() => {
+    let hasReport = false;
+    let hasVisit = false;
+    for (const s of normalizedSeries) {
+      for (const p of s.numericPoints) {
+        if (!p.record_type) continue;
+        if (p.record_type === "report") hasReport = true;
+        else hasVisit = true;
+      }
+    }
+    return hasReport && hasVisit;
   }, [normalizedSeries]);
 
   const [selectedDateIdx, setSelectedDateIdx] = useState<number>(Math.max(0, dates.length - 1));
@@ -290,34 +304,55 @@ function PairedMultiSeriesChart({
               const dateKey = p.measured_at.slice(0, 10);
               const dIdx = dateIndexMap.get(dateKey) ?? 0;
               const isSelected = dIdx === safeIdx;
+              const isVisitPt = Boolean(
+                hasMixedSource && p.record_type && p.record_type !== "report",
+              );
               return (
-                // biome-ignore lint/a11y/useSemanticElements: SVG circle 无法直接替换为 HTML button，已补齐 tabIndex/aria-label/Enter/Space 键盘交互
-                <circle
-                  key={`${s.canonical_name}-${p.id}`}
-                  data-testid={`paired-point-${si}-${dIdx}`}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`${dateKey} ${s.short_label} ${p.value_text} ${p.unit ?? s.unit ?? ""}`}
-                  cx={toX(dateKey)}
-                  cy={toY(p.value_num)}
-                  r={isSelected ? 6.5 : 4.5}
-                  fill={isAbnormalStatus(p.status) ? pointColor(p.status) : color}
-                  stroke="var(--background)"
-                  strokeWidth={2}
-                  className="cursor-pointer transition-all focus:outline-none"
-                  onMouseEnter={() => setSelectedDateIdx(dIdx)}
-                  onClick={() => setSelectedDateIdx(dIdx)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedDateIdx(dIdx);
-                    }
-                  }}
-                />
+                <g key={`${s.canonical_name}-${p.id}`}>
+                  {isVisitPt && (
+                    <circle
+                      cx={toX(dateKey)}
+                      cy={toY(p.value_num)}
+                      r={isSelected ? 9.5 : 7.5}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={1.5}
+                      strokeDasharray="2 2"
+                      pointerEvents="none"
+                    />
+                  )}
+                  {/* biome-ignore lint/a11y/useSemanticElements: SVG circle 无法直接替换为 HTML button，已补齐 tabIndex/aria-label/Enter/Space 键盘交互 */}
+                  <circle
+                    data-testid={`paired-point-${si}-${dIdx}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${dateKey} ${s.short_label} ${p.value_text} ${p.unit ?? s.unit ?? ""}`}
+                    cx={toX(dateKey)}
+                    cy={toY(p.value_num)}
+                    r={isSelected ? 6.5 : 4.5}
+                    fill={isAbnormalStatus(p.status) ? pointColor(p.status) : color}
+                    stroke="var(--background)"
+                    strokeWidth={2}
+                    className="cursor-pointer transition-all focus:outline-none"
+                    onMouseEnter={() => setSelectedDateIdx(dIdx)}
+                    onClick={() => setSelectedDateIdx(dIdx)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedDateIdx(dIdx);
+                      }
+                    }}
+                  />
+                </g>
               );
             });
           })}
         </svg>
+        {hasMixedSource && (
+          <div className="mt-1.5 text-[11px] text-muted-foreground text-right">
+            实心点：体检 · 虚线环：门诊复查
+          </div>
+        )}
       </div>
 
       {/* 选中日期同屏详情 */}
@@ -334,6 +369,7 @@ function PairedMultiSeriesChart({
             const pt = matched[matched.length - 1];
             const color = SERIES_COLORS[si % SERIES_COLORS.length];
             const convHint = pt ? formatConversionHint(pt) : null;
+            const srcLabel = pt ? indicatorSourceLabel(pt.record_type) : null;
             return (
               <div
                 key={s.canonical_name}
@@ -353,6 +389,11 @@ function PairedMultiSeriesChart({
                       <Badge variant={statusBadgeVariant(pt.status)}>
                         {INDICATOR_STATUS_LABELS[pt.status]}
                       </Badge>
+                      {srcLabel && (
+                        <Badge variant="outline" className="text-[11px]">
+                          {srcLabel}
+                        </Badge>
+                      )}
                       {convHint && (
                         <span className="text-xs text-muted-foreground">({convHint})</span>
                       )}
@@ -446,6 +487,11 @@ function SemiQuantTrackView({ points }: { points: IndicatorTrendPoint[] }) {
               <Badge variant={statusBadgeVariant(selected.status)}>
                 {INDICATOR_STATUS_LABELS[selected.status]}
               </Badge>
+              {indicatorSourceLabel(selected.record_type) && (
+                <Badge variant="outline" className="text-[11px]">
+                  {indicatorSourceLabel(selected.record_type)}
+                </Badge>
+              )}
               {selected.ref_range && (
                 <span className="text-xs text-muted-foreground">参考：{selected.ref_range}</span>
               )}
@@ -488,6 +534,7 @@ function TextTimelineView({ points }: { points: IndicatorTrendPoint[] }) {
   const renderFindingCard = (p: IndicatorTrendPoint, highlighted = false) => {
     const anchors = extractClinicalHighlights(p.value_text);
     const rawNameDiff = p.raw_name && p.name && p.raw_name !== p.name ? p.raw_name : p.raw_name;
+    const srcLabel = indicatorSourceLabel(p.record_type);
     return (
       <div
         className={`rounded-lg border p-3.5 space-y-2 transition-colors ${
@@ -507,9 +554,16 @@ function TextTimelineView({ points }: { points: IndicatorTrendPoint[] }) {
               {rawNameDiff && <span>· 原项：{rawNameDiff}</span>}
             </div>
           </div>
-          <Badge variant={statusBadgeVariant(p.status)} className="shrink-0">
-            {INDICATOR_STATUS_LABELS[p.status]}
-          </Badge>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {srcLabel && (
+              <Badge variant="outline" className="text-[11px]">
+                {srcLabel}
+              </Badge>
+            )}
+            <Badge variant={statusBadgeVariant(p.status)} className="shrink-0">
+              {INDICATOR_STATUS_LABELS[p.status]}
+            </Badge>
+          </div>
         </div>
 
         {anchors.length > 0 && (
@@ -670,6 +724,17 @@ export function IndicatorTrendChart({
       if (u) set.add(u);
     }
     return [...set];
+  }, [numericPoints]);
+
+  const hasMixedSource = useMemo(() => {
+    let hasReport = false;
+    let hasVisit = false;
+    for (const p of numericPoints) {
+      if (!p.record_type) continue;
+      if (p.record_type === "report") hasReport = true;
+      else hasVisit = true;
+    }
+    return hasReport && hasVisit;
   }, [numericPoints]);
 
   const refBandState = useMemo(() => {
@@ -924,6 +989,9 @@ export function IndicatorTrendChart({
             const cx = toX(idx);
             const cy = toY(p.value_num);
             const isSelected = idx === safeSelectedIdx;
+            const isVisitPt = Boolean(
+              hasMixedSource && p.record_type && p.record_type !== "report",
+            );
             return (
               <g key={p.id}>
                 <text
@@ -936,6 +1004,18 @@ export function IndicatorTrendChart({
                 >
                   {p.measured_at.slice(0, 10)}
                 </text>
+                {isVisitPt && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isSelected ? 10 : 8}
+                    fill="none"
+                    stroke={pointColor(p.status)}
+                    strokeWidth={1.5}
+                    strokeDasharray="2 2"
+                    pointerEvents="none"
+                  />
+                )}
                 {/* biome-ignore lint/a11y/useSemanticElements: SVG circle 无法直接替换为 HTML button，已补齐 tabIndex/aria-label/Enter/Space 键盘交互 */}
                 <circle
                   data-testid={`trend-point-${idx}`}
@@ -962,6 +1042,11 @@ export function IndicatorTrendChart({
             );
           })}
         </svg>
+        {hasMixedSource && (
+          <div className="mt-1.5 text-[11px] text-muted-foreground text-right">
+            实心点：体检 · 虚线环：门诊复查
+          </div>
+        )}
       </div>
 
       {selected && (
@@ -977,6 +1062,11 @@ export function IndicatorTrendChart({
               <Badge variant={statusBadgeVariant(selected.status)}>
                 {INDICATOR_STATUS_LABELS[selected.status]}
               </Badge>
+              {indicatorSourceLabel(selected.record_type) && (
+                <Badge variant="outline" className="text-[11px]">
+                  {indicatorSourceLabel(selected.record_type)}
+                </Badge>
+              )}
               {selectedConvHint && (
                 <span className="text-xs text-muted-foreground">({selectedConvHint})</span>
               )}

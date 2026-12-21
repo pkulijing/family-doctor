@@ -654,7 +654,7 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
     assert len(va_trend["paired_series"]) == 2
     assert {s["short_label"] for s in va_trend["paired_series"]} == {"左眼", "右眼"}
 
-    # --- Review Round 1 契约回归验证 ---
+    # --- 单项编辑与契约回归验证 ---
     # 1. PUT /api/indicators/{dbp_id} 仅改备注时，不能把舒张压篡改为收缩压
     rec_legacy = client.get("/api/records/r-legacy").json()
     dbp_row = next(i for i in rec_legacy["indicators"] if i["canonical_code"] == "BP_DBP")
@@ -812,3 +812,519 @@ def test_paired_trends_not_done_and_renormalize_idempotent(tmp_path: Path) -> No
             == 4
         )
         conn.commit()
+
+
+def test_plan_b_three_bucket_routing_and_abnormal_isolation(tmp_path: Path) -> None:
+    cfg = AppConfig(data_dir=tmp_path / "planb-data")
+    client = TestClient(create_app(cfg))
+    member_id = client.post("/api/members", json={"name": "测试者", "gender": "male"}).json()["id"]
+
+    # 两份年度体检
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "report",
+            "title": "2024体检",
+            "visit_date": "2024-05-01",
+            "indicators_json": json.dumps(
+                [
+                    {
+                        "name": "白细胞计数",
+                        "value_text": "6.0",
+                        "unit": "10^9/L",
+                        "ref_range": "3.5-9.5",
+                    },
+                    {"name": "臀围", "value_text": "92", "unit": "cm"},
+                    {"name": "左眼矫正视力", "value_text": "1.0"},
+                ]
+            ),
+        },
+    )
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "report",
+            "title": "2025体检",
+            "visit_date": "2025-05-01",
+            "indicators_json": json.dumps(
+                [
+                    {
+                        "name": "白细胞计数",
+                        "value_text": "11.2",
+                        "unit": "10^9/L",
+                        "ref_range": "3.5-9.5",
+                    },
+                    {"name": "左眼矫正视力", "value_text": "0.9"},
+                ]
+            ),
+        },
+    )
+
+    # 两次眼科门诊 + 一次急诊（单次异常）
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "眼科复查1",
+            "visit_date": "2026-02-10",
+            "indicators_json": json.dumps(
+                [
+                    {"name": "左眼矫正视力", "value_text": "0.8"},
+                    {"name": "角膜后沉着物 (KP)", "value_text": "(-)", "status": "normal"},
+                ]
+            ),
+        },
+    )
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "眼科复查2",
+            "visit_date": "2026-03-10",
+            "indicators_json": json.dumps(
+                [
+                    {"name": "左眼矫正视力", "value_text": "1.0"},
+                    {"name": "角膜后沉着物 (KP)", "value_text": "+", "status": "abnormal"},
+                ]
+            ),
+        },
+    )
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "急诊科病历",
+            "visit_date": "2026-04-01",
+            "indicators_json": json.dumps(
+                [
+                    {"name": "左胁腹压痛", "value_text": "阳性", "status": "abnormal"},
+                ]
+            ),
+        },
+    )
+
+    summary = client.get(f"/api/members/{member_id}/indicators").json()
+    member_out = client.get(f"/api/members/{member_id}").json()
+    members_list = client.get("/api/members").json()
+
+    checkup_names = {i["canonical_name"] for g in summary["checkup_groups"] for i in g["items"]}
+    followup_names = {i["canonical_name"] for g in summary["followup_groups"] for i in g["items"]}
+    visit_once_names = {
+        i["canonical_name"] for g in summary["visit_once_groups"] for i in g["items"]
+    }
+
+    assert checkup_names == {"白细胞计数 (WBC)", "臀围", "左眼矫正视力"}
+    assert followup_names == {"左眼矫正视力", "角膜后沉着物 (KP)"}
+    assert visit_once_names == {"左胁腹压痛"}
+    assert summary["checkup_count"] == 3
+    assert summary["followup_count"] == 2
+    assert summary["visit_once_count"] == 1
+    assert summary["total_count"] == 5
+
+    # 异常仅计 WBC (high) 与 KP (abnormal)，排除单次门诊的 左胁腹压痛
+    assert summary["abnormal_count"] == 2
+    assert {i["canonical_name"] for i in summary["abnormal"]} == {
+        "白细胞计数 (WBC)",
+        "角膜后沉着物 (KP)",
+    }
+    assert member_out["abnormal_count"] == 2
+    assert members_list[0]["abnormal_count"] == 2
+
+    # 趋势接口带出每点 record_type
+    va_trend = client.get(
+        f"/api/members/{member_id}/indicators/trend",
+        params={"name": "左眼矫正视力"},
+    ).json()
+    assert [p["record_type"] for p in va_trend["points"]] == [
+        "report",
+        "report",
+        "diagnosis",
+        "diagnosis",
+    ]
+
+
+def test_round2_legacy_contract_and_renormalize_regressions(tmp_path: Path) -> None:
+    from family_doctor.services.batch_importer import merge_records_in_tx, persist_parsed_record
+
+    cfg = AppConfig(data_dir=tmp_path / "r2-regress-data")
+    client = TestClient(create_app(cfg))
+    db = client.app.state.db  # type: ignore[attr-defined]
+    member_id = client.post("/api/members", json={"name": "回归用户", "gender": "male"}).json()[
+        "id"
+    ]
+
+    # 创建含拆分血压与已换算尿酸的记录
+    rec = client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "report",
+            "title": "回归体检",
+            "visit_date": "2026-01-01",
+            "indicators_json": json.dumps(
+                [
+                    {"name": "血压", "value_text": "125/73", "unit": "mmHg"},
+                    {
+                        "name": "尿酸",
+                        "value_text": "4.20",
+                        "unit": "mg/dl",
+                        "ref_range": "2.61-7.19",
+                    },
+                ]
+            ),
+        },
+    ).json()
+    rec_id = rec["id"]
+
+    # 1. 仅在第二行（DBP）加备注后重洗，备注必须保留
+    dbp = next(i for i in rec["indicators"] if i["canonical_code"] == "BP_DBP")
+    client.put(f"/api/indicators/{dbp['id']}", json={"notes": "静坐后复测"})
+    client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True})
+    rec_after_note = client.get(f"/api/records/{rec_id}").json()
+    dbp_after = next(i for i in rec_after_note["indicators"] if i["canonical_code"] == "BP_DBP")
+    assert "静坐后复测" in (dbp_after["notes"] or "")
+
+    # 2. 单改拆分项 DBP 的 value_text 与 ref_range 后再重洗及整单保存：不复活旧 DBP=73、不退化为“血压”、不翻倍
+    client.put(f"/api/indicators/{dbp_after['id']}", json={"value_text": "85"})
+    client.put(f"/api/indicators/{dbp_after['id']}", json={"ref_range": "60-85"})
+    client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True})
+    rec_after_edit = client.get(f"/api/records/{rec_id}").json()
+    bp_rows = [
+        i for i in rec_after_edit["indicators"] if i["canonical_code"] in ("BP_SBP", "BP_DBP")
+    ]
+    assert len(bp_rows) == 2
+    assert {i["canonical_code"]: i["value_num"] for i in bp_rows} == {
+        "BP_SBP": 125.0,
+        "BP_DBP": 85.0,
+    }
+
+    # 3. 单改已换算尿酸的 value_text，再单改 ref_range，再单改 name，重洗后不发生单位/参考失配
+    ua = next(i for i in rec_after_edit["indicators"] if i["canonical_code"] == "RENAL_UA")
+    client.put(f"/api/indicators/{ua['id']}", json={"value_text": "300"})
+    client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True})
+    ua_v1 = next(
+        i
+        for i in client.get(f"/api/records/{rec_id}").json()["indicators"]
+        if i["canonical_code"] == "RENAL_UA"
+    )
+    assert ua_v1["value_num"] == 300.0
+    assert ua_v1["status"] == "normal"
+
+    client.put(f"/api/indicators/{ua_v1['id']}", json={"ref_range": "150-420"})
+    client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True})
+    ua_v2 = next(
+        i
+        for i in client.get(f"/api/records/{rec_id}").json()["indicators"]
+        if i["canonical_code"] == "RENAL_UA"
+    )
+    assert ua_v2["value_num"] == 300.0
+    assert ua_v2["ref_low"] == 150.0
+    assert ua_v2["status"] == "normal"
+
+    # 改名到肌酐时不被旧 raw_unit=mg/dl 误乘 88.4
+    cr_ua = client.post(
+        "/api/indicators",
+        json={
+            "record_id": rec_id,
+            "name": "尿酸",
+            "value_text": "4.20",
+            "unit": "mg/dl",
+            "ref_range": "2.61-7.19",
+        },
+    ).json()
+    client.put(f"/api/indicators/{cr_ua['id']}", json={"name": "肌酐"})
+    client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True})
+    cr_after = next(
+        i
+        for i in client.get(f"/api/records/{rec_id}").json()["indicators"]
+        if i["id"] == cr_ua["id"]
+    )
+    assert cr_after["canonical_code"] == "RENAL_CR"
+    assert cr_after["value_num"] == 249.8
+
+    # 4. DELETE 拆分项一侧（DBP）后，剩余 SBP 孤立行重洗不复活旧 DBP
+    rec_del = client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "report",
+            "title": "删半边血压",
+            "visit_date": "2026-01-02",
+            "indicators_json": json.dumps(
+                [{"name": "血压", "value_text": "130/80", "unit": "mmHg"}]
+            ),
+        },
+    ).json()
+    dbp_del = next(i for i in rec_del["indicators"] if i["canonical_code"] == "BP_DBP")
+    assert client.delete(f"/api/indicators/{dbp_del['id']}").status_code == 200
+    client.post("/api/indicators/renormalize/apply", json={"remove_invoice_items": True})
+    bp_after_del = client.get(f"/api/records/{rec_del['id']}").json()["indicators"]
+    assert len(bp_after_del) == 1
+    assert bp_after_del[0]["canonical_code"] == "BP_SBP"
+
+    # 5. POST 显式 category、局部 PUT 省略 category、整单重保存保留人工 category 与已换算项人工 status
+    glu = client.post(
+        "/api/indicators",
+        json={
+            "record_id": rec_del["id"],
+            "name": "空腹血糖",
+            "value_text": "5.4",
+            "category": "电解质与生化",
+        },
+    ).json()
+    assert glu["category"] == "电解质与生化"
+    glu_note = client.put(f"/api/indicators/{glu['id']}", json={"notes": "餐前"}).json()
+    assert glu_note["category"] == "电解质与生化"
+
+    ua_manual = client.post(
+        "/api/indicators",
+        json={
+            "record_id": rec_del["id"],
+            "name": "尿酸",
+            "value_text": "4.20",
+            "unit": "mg/dl",
+        },
+    ).json()
+    ua_put = client.put(f"/api/indicators/{ua_manual['id']}", json={"status": "abnormal"}).json()
+    assert ua_put["status"] == "abnormal"
+    reput_del = client.put(
+        f"/api/records/{rec_del['id']}",
+        data={
+            "indicators_json": json.dumps(
+                client.get(f"/api/records/{rec_del['id']}").json()["indicators"],
+                ensure_ascii=False,
+            )
+        },
+    ).json()
+    glu_reput = next(
+        i for i in reput_del["indicators"] if i["canonical_code"] == "SERUM_GLU_FASTING"
+    )
+    ua_reput = next(i for i in reput_del["indicators"] if i["canonical_code"] == "RENAL_UA")
+    assert glu_reput["category"] == "电解质与生化"
+    assert ua_reput["status"] == "abnormal"
+    assert ua_reput["value_num"] == 249.8
+    assert ua_reput["raw_unit"] == "mg/dl"
+
+    # 6. 混合标题“2026体检报告（含发票）”保留临床指标仅滤金额项；跨记录合并括号主数值去重
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        mixed_rec, _ = persist_parsed_record(
+            conn,
+            member_id=member_id,
+            parsed={
+                "type": "report",
+                "title": "2026体检报告（含发票）",
+                "hospital": "混合测试医院",
+                "visit_date": "2026-02-01",
+                "indicators": [
+                    {
+                        "name": "白细胞计数",
+                        "value_text": "6.5",
+                        "unit": "10^9/L",
+                        "category": "血常规",
+                    },
+                    {"name": "诊察费", "value_text": "50.00", "unit": "元", "category": "收费项目"},
+                    {
+                        "name": "右眼前表面最大曲率",
+                        "value_text": "47.50",
+                        "unit": "D",
+                        "category": "眼科",
+                    },
+                ],
+            },
+            attachments=[],
+            fallback_title="混合",
+            merge_same_visit=False,
+        )
+        assert [i["canonical_name"] for i in mixed_rec["indicators"]] == [
+            "右眼前表面最大曲率",
+            "白细胞计数 (WBC)",
+        ]
+
+        src_rec, _ = persist_parsed_record(
+            conn,
+            member_id=member_id,
+            parsed={
+                "type": "examination",
+                "title": "角膜地形图详单",
+                "hospital": "混合测试医院",
+                "visit_date": "2026-02-01",
+                "indicators": [
+                    {
+                        "name": "右眼前表面最大曲率",
+                        "value_text": "47.50 (7.11 mm)",
+                        "unit": "D",
+                        "category": "眼科",
+                    },
+                ],
+            },
+            attachments=[],
+            fallback_title="详单",
+            merge_same_visit=False,
+        )
+        merged = merge_records_in_tx(
+            conn,
+            target_record_id=mixed_rec["id"],
+            source_record_ids=[src_rec["id"]],
+        )
+        kmax_rows = [i for i in merged["indicators"] if i["canonical_name"] == "右眼前表面最大曲率"]
+        assert len(kmax_rows) == 1
+        conn.commit()
+
+
+def test_stats_distinct_not_done_and_category_override_validation(tmp_path: Path) -> None:
+    cfg = AppConfig(data_dir=tmp_path / "stats-regress-data")
+    client = TestClient(create_app(cfg))
+    db = client.app.state.db  # type: ignore[attr-defined]
+    member_id = client.post("/api/members", json={"name": "统计测试", "gender": "male"}).json()[
+        "id"
+    ]
+
+    # 1. 单次门诊含两行不同数值的收缩压（左臂/右臂）：distinct record_id=1，不得晋升为专科随访
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "门诊血压复测",
+            "visit_date": "2026-04-01",
+            "indicators_json": json.dumps(
+                [
+                    {
+                        "name": "收缩压(左)",
+                        "value_text": "145",
+                        "unit": "mmHg",
+                        "ref_range": "90-140",
+                    },
+                    {
+                        "name": "收缩压(右)",
+                        "value_text": "142",
+                        "unit": "mmHg",
+                        "ref_range": "90-140",
+                    },
+                ]
+            ),
+        },
+    )
+
+    # 2. 单次门诊异常 KP + 后续门诊“免做”：免做不构成第 2 次有效复查
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "眼科1",
+            "visit_date": "2026-04-02",
+            "indicators_json": json.dumps(
+                [{"name": "角膜后沉着物 (KP)", "value_text": "+", "status": "abnormal"}]
+            ),
+        },
+    )
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "眼科2",
+            "visit_date": "2026-04-10",
+            "indicators_json": json.dumps(
+                [{"name": "角膜后沉着物 (KP)", "value_text": "免做", "status": "not_done"}]
+            ),
+        },
+    )
+
+    # 3. 体检免做眼压 + 门诊单次高眼压：体检未完成，应归 visit_once 且不计入 abnormal_count
+    rep_res = client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "report",
+            "title": "2025体检",
+            "visit_date": "2025-05-01",
+            "indicators_json": json.dumps(
+                [
+                    {"name": "左眼眼压", "value_text": "免做", "status": "not_done"},
+                    {"name": "右眼裸眼视力", "value_text": "免做", "status": "not_done"},
+                ]
+            ),
+        },
+    ).json()
+    client.post(
+        "/api/records",
+        data={
+            "member_id": member_id,
+            "type": "diagnosis",
+            "title": "眼科眼压",
+            "visit_date": "2026-04-15",
+            "indicators_json": json.dumps(
+                [{"name": "左眼眼压", "value_text": "25", "unit": "mmHg", "ref_range": "10-21"}]
+            ),
+        },
+    )
+
+    summary = client.get(f"/api/members/{member_id}/indicators").json()
+    member_out = client.get(f"/api/members/{member_id}").json()
+    checkup_names = {i["canonical_name"] for g in summary["checkup_groups"] for i in g["items"]}
+    followup_names = {i["canonical_name"] for g in summary["followup_groups"] for i in g["items"]}
+    visit_once_names = {
+        i["canonical_name"] for g in summary["visit_once_groups"] for i in g["items"]
+    }
+
+    assert followup_names == set()
+    assert {"收缩压 (SBP)", "角膜后沉着物 (KP)", "左眼眼压"} == visit_once_names
+    # 全为免做的体检项仍留在常规体检栏且不计异常
+    assert checkup_names == {"右眼裸眼视力"}
+    assert summary["abnormal_count"] == 0
+    assert member_out["abnormal_count"] == 0
+
+    # 4. 非标准 category_override 不得绕过 18 个固定标准大类
+    glu = client.post(
+        "/api/indicators",
+        json={
+            "record_id": rep_res["id"],
+            "name": "葡萄糖",
+            "value_text": "5.6",
+            "unit": "mmol/L",
+            "ref_range": "3.9-6.1",
+            "category": "糖尿病筛查",
+        },
+    ).json()
+    assert glu["category"] == "血糖"
+
+    # 模拟存量未重洗行携带非标准 category="眼科"，仅改备注时不冻结旧非标准大类
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO checkup_indicators (
+                id, record_id, member_id, category, name, canonical_name, code,
+                value_type, value_num, value_text, unit, status, measured_at,
+                raw_category, raw_name, raw_value_text
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy-eye-cat",
+                rep_res["id"],
+                member_id,
+                "眼科",
+                "左眼矫正视力",
+                "左眼矫正视力",
+                None,
+                "numeric",
+                0.8,
+                "0.8",
+                None,
+                "normal",
+                "2025-05-01",
+                "眼科",
+                "左眼矫正视力",
+                "0.8",
+            ),
+        )
+        conn.commit()
+    upd_eye = client.put("/api/indicators/legacy-eye-cat", json={"notes": "补注"}).json()
+    assert upd_eye["category"] == "眼科检查"

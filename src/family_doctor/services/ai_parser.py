@@ -19,7 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from family_doctor.services.indicator_normalizer import (
     NormalizedIndicator,
+    build_indicator_dedupe_key,
     expand_and_normalize_indicator,
+    is_acute_visit_sign,
     is_invoice_like_indicator,
 )
 from family_doctor.services.pdf_service import PdfProcessingError, extract_pdf_content
@@ -102,6 +104,10 @@ _SYSTEM_PROMPT = (
     'title 标注"医疗收费票据"，content 完整记明收费项目、金额与医保结算明细，以便合并到当次就诊；'
     "indicators 必须输出空数组 []，严禁把费用金额或医保结算条目放进 indicators。\n"
     "- 病历中的既往史、个人史、家族史请写入 content，不要写入 indicators。\n"
+    "- 门诊/急诊病历（type=diagnosis）中的主诉、病史及医生问诊查体产生的局部急性体征"
+    "（如压痛、叩痛、挤压征、反跳痛、充血、红肿、活动受限等）请完整写入 content 和 ai_summary，"
+    "不要拆入 indicators；仅提取客观化验数值、仪器测量值（视力、眼压、角膜曲率、血压、心率、血糖、血常规等）"
+    "及明确专科/影像检查结论。\n"
     "仅输出一个合法 JSON 对象，字段如下：\n"
     "{\n"
     '  "type": "report | diagnosis | examination | prescription | symptom",\n'
@@ -516,7 +522,6 @@ def _default_client_factory(
 
 
 _INVOICE_KEYWORDS_RE = re.compile(r"(?:收费票据|医疗收费|发票|收据|收费凭证|门诊收费)")
-_PRIMARY_NUM_PREFIX_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)")
 
 
 def _payload_is_invoice(payload: _RawParsePayload) -> bool:
@@ -564,16 +569,7 @@ def _to_parsed_indicator(item: NormalizedIndicator) -> ParsedIndicator:
 
 def _indicator_dedupe_key(ind: ParsedIndicator) -> tuple[str, str, str]:
     """同记录去重键：若数值部分相同（如 '47.50' 与 '47.50 (7.11 mm)'），视为同一条并保留更完整项。"""
-    unit_key = (ind.unit or "").strip().lower()
-    if ind.value_num is not None:
-        return (ind.canonical_name.lower(), f"num:{ind.value_num:g}", unit_key)
-    m = _PRIMARY_NUM_PREFIX_RE.match(ind.value_text)
-    if m and ("(" in ind.value_text or "（" in ind.value_text or "@" in ind.value_text):
-        try:
-            return (ind.canonical_name.lower(), f"num:{float(m.group(1)):g}", unit_key)
-        except ValueError:
-            pass
-    return (ind.canonical_name.lower(), ind.value_text.strip().lower(), unit_key)
+    return build_indicator_dedupe_key(ind.canonical_name, ind.value_num, ind.value_text, ind.unit)
 
 
 def _is_richer_indicator(candidate: ParsedIndicator, existing: ParsedIndicator) -> bool:
@@ -629,6 +625,12 @@ def _merge_payload(
         # 发票/收费票据的费用明细已完整写入 content，不生成临床指标
         return type_locked
 
+    chunk_type = (
+        payload.type.strip()
+        if (payload.type and payload.type.strip() in _VALID_RECORD_TYPES)
+        else target.type
+    )
+
     for raw_ind in payload.indicators:
         if is_invoice_like_indicator(
             category=raw_ind.category,
@@ -648,6 +650,13 @@ def _merge_payload(
             gender=target.patient_gender,
         )
         for item in expanded:
+            if chunk_type == "diagnosis" and is_acute_visit_sign(
+                name=item.name,
+                value_text=item.value_text,
+                canonical_code=item.canonical_code,
+                value_num=item.value_num,
+            ):
+                continue
             normalized = _to_parsed_indicator(item)
             dedupe_key = _indicator_dedupe_key(normalized)
             if dedupe_key in seen_keys:

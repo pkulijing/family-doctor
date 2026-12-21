@@ -157,4 +157,22 @@ describe("IndicatorTrendChart", () => {
     fireEvent.click(screen.getByRole("button", { name: "双期对比" }));
     expect(screen.getByTestId("text-compare-grid")).toBeInTheDocument();
   });
+
+  it("混合体检与门诊来源点展示图例与来源徽章", () => {
+    render(
+      <MemoryRouter>
+        <IndicatorTrendChart
+          points={[
+            { ...SAMPLE_POINTS[0], record_type: "report", value_num: 1.0, value_text: "1.0" },
+            { ...SAMPLE_POINTS[1], record_type: "diagnosis", value_num: 0.8, value_text: "0.8" },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("实心点：体检 · 虚线环：门诊复查")).toBeInTheDocument();
+    expect(screen.getByTestId("trend-selected-detail")).toHaveTextContent("门诊");
+    fireEvent.click(screen.getByTestId("trend-point-0"));
+    expect(screen.getByTestId("trend-selected-detail")).toHaveTextContent("体检");
+  });
 });

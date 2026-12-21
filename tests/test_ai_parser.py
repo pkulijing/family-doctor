@@ -387,3 +387,41 @@ async def test_parse_dedupes_same_numeric_with_extra_detail(tmp_path: Path) -> N
     )
     assert len(result.indicators) == 1
     assert result.indicators[0].value_text == "47.50 (7.11 mm)"
+
+
+@pytest.mark.anyio
+async def test_parse_diagnosis_filters_acute_signs_but_keeps_objective_metrics(
+    tmp_path: Path,
+) -> None:
+    img = tmp_path / "clinic.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    fake_client = _FakeClient(
+        [
+            _make_response(
+                json.dumps(
+                    {
+                        "type": "diagnosis",
+                        "title": "急诊/眼科门诊病历",
+                        "content": "左胁腹压痛(+), 胸廓挤压征(+); 右眼矫正视力 0.8; 右眼眼压 15 mmHg",
+                        "indicators": [
+                            {"name": "左胁腹压痛", "value_text": "阳性", "status": "abnormal"},
+                            {"name": "胸廓挤压征", "value_text": "阳性", "status": "abnormal"},
+                            {"name": "既往史", "value_text": "无高血压", "status": "normal"},
+                            {"name": "右眼矫正视力", "value_text": "0.8", "status": "normal"},
+                            {"name": "右眼眼压", "value_text": "15", "unit": "mmHg"},
+                            {"name": "角膜", "value_text": "透明", "status": "normal"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        ]
+    )
+    cfg = AIRuntimeConfig(base_url="https://example.com/v1", api_key="sk-test", model="m1")
+    result = await parse_medical_files(
+        [ParseInputFile(path=img, original_name="clinic.png", kind="image", mime_type="image/png")],
+        cfg,
+        client_factory=lambda **_: fake_client,
+    )
+    names = [i.canonical_name for i in result.indicators]
+    assert names == ["右眼矫正视力", "右眼眼压", "角膜"]

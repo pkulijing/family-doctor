@@ -28,7 +28,7 @@ class IndicatorSpec:
 
     canonical_code: str
     canonical_name: str
-    code: str
+    code: str | None
     category: str
     aliases: tuple[str, ...]
     specimen: Specimen = "blood"
@@ -1827,7 +1827,15 @@ _INDICATOR_SPECS: tuple[IndicatorSpec, ...] = (
         ("ms",),
     ),
     IndicatorSpec(
-        "ECG_RR", "RR间期", "RR", "心肌酶与心血管", ("RR间期",), "ecg", "numeric", "s", ("s", "ms")
+        "ECG_RR",
+        "RR间期",
+        None,
+        "心肌酶与心血管",
+        ("RR间期", "R-R间期"),
+        "ecg",
+        "numeric",
+        "s",
+        ("s", "ms"),
     ),
     IndicatorSpec(
         "ECG_RV5",

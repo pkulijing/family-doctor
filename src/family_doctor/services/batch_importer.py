@@ -36,6 +36,7 @@ from family_doctor.services.ai_parser import (
 )
 from family_doctor.services.file_storage import FileStorage, FileValidationError
 from family_doctor.services.indicator_normalizer import (
+    build_indicator_dedupe_key,
     expand_and_normalize_indicator,
     is_invoice_like_indicator,
 )
@@ -73,6 +74,31 @@ def _clean_str(val: Any) -> str | None:
 def _looks_like_invoice(title: str | None, content: str | None = None) -> bool:
     haystack = f"{title or ''} {content or ''}"
     return any(kw in haystack for kw in _INVOICE_KEYWORDS)
+
+
+def _is_pure_invoice_payload(
+    parsed: dict[str, Any],
+    incoming_title: str | None,
+    incoming_indicators: list[Any],
+) -> bool:
+    """判定解析载荷是否为纯发票单据，避免标题含“发票/票据”的混合单据误丢临床指标。"""
+    if parsed.get("is_invoice") is True:
+        return True
+    if not _looks_like_invoice(incoming_title):
+        return False
+    valid_dicts = [
+        ind for ind in incoming_indicators if isinstance(ind, dict) and _clean_str(ind.get("name"))
+    ]
+    if not valid_dicts:
+        return True
+    return all(
+        is_invoice_like_indicator(
+            category=_clean_str(ind.get("category")),
+            name=str(ind.get("name") or ""),
+            unit=_clean_str(ind.get("unit")),
+        )
+        for ind in valid_dicts
+    )
 
 
 def _doc_label(doc_type: str, title: str | None, content: str | None) -> str:
@@ -255,15 +281,15 @@ def _merge_indicators_into_record(
         "SELECT canonical_name, value_num, value_text, unit FROM checkup_indicators WHERE record_id = ?",
         (target_record_id,),
     ).fetchall()
-    seen_keys: set[tuple[str, str, str]] = set()
-    for r in existing_ind_rows:
-        unit_k = str(r["unit"] or "").strip().lower()
-        val_k = (
-            f"num:{float(r['value_num']):g}"
-            if r["value_num"] is not None
-            else str(r["value_text"]).strip().lower()
+    seen_keys: set[tuple[str, str, str]] = {
+        build_indicator_dedupe_key(
+            str(r["canonical_name"]),
+            r["value_num"],
+            str(r["value_text"] or ""),
+            r["unit"],
         )
-        seen_keys.add((str(r["canonical_name"]).strip().lower(), val_k, unit_k))
+        for r in existing_ind_rows
+    }
 
     new_items: list[dict[str, Any]] = []
     for raw_ind in incoming_indicators:
@@ -298,13 +324,12 @@ def _merge_indicators_into_record(
             prefer_raw=not is_presplit,
         )
         for item in expanded:
-            unit_k = (item.unit or "").strip().lower()
-            val_k = (
-                f"num:{item.value_num:g}"
-                if item.value_num is not None
-                else item.value_text.strip().lower()
+            dedupe_key = build_indicator_dedupe_key(
+                item.canonical_name,
+                item.value_num,
+                item.value_text,
+                item.unit,
             )
-            dedupe_key = (item.canonical_name.lower(), val_k, unit_k)
             if dedupe_key in seen_keys:
                 continue
             seen_keys.add(dedupe_key)
@@ -319,6 +344,7 @@ def _merge_indicators_into_record(
             default_measured_at=default_measured_at,
             items=new_items,
             member_gender=member_gender,
+            respect_category_override=False,
         )
 
 
@@ -452,7 +478,7 @@ def persist_parsed_record(
             member_id=member_id,
             default_measured_at=incoming_date or final_visit_date,
             incoming_indicators=incoming_indicators,
-            is_invoice_doc=_looks_like_invoice(incoming_title),
+            is_invoice_doc=_is_pure_invoice_payload(parsed, incoming_title, incoming_indicators),
         )
 
         return fetch_record_detail(conn, record_id), True
@@ -481,7 +507,7 @@ def persist_parsed_record(
             json.dumps(doc_tags, ensure_ascii=False),
         ),
     )
-    if not _looks_like_invoice(incoming_title):
+    if not _is_pure_invoice_payload(parsed, incoming_title, incoming_indicators):
         filtered_incoming = [
             ind
             for ind in incoming_indicators
@@ -501,6 +527,7 @@ def persist_parsed_record(
                 member_id=member_id,
                 default_measured_at=incoming_date,
                 items=filtered_incoming,
+                respect_category_override=False,
             )
     return fetch_record_detail(conn, record_id), False
 
@@ -572,14 +599,11 @@ def merge_records_in_tx(
         (target_record_id,),
     ).fetchall()
     seen_ind_keys = {
-        (
-            str(r["canonical_name"]).strip().lower(),
-            (
-                f"num:{float(r['value_num']):g}"
-                if r["value_num"] is not None
-                else str(r["value_text"]).strip().lower()
-            ),
-            str(r["unit"] or "").strip().lower(),
+        build_indicator_dedupe_key(
+            str(r["canonical_name"]),
+            r["value_num"],
+            str(r["value_text"] or ""),
+            r["unit"],
         )
         for r in existing_ind_rows
     }
@@ -646,14 +670,11 @@ def merge_records_in_tx(
             (src_id,),
         ).fetchall()
         for ind in src_inds:
-            dedupe_key = (
-                str(ind["canonical_name"]).strip().lower(),
-                (
-                    f"num:{float(ind['value_num']):g}"
-                    if ind["value_num"] is not None
-                    else str(ind["value_text"]).strip().lower()
-                ),
-                str(ind["unit"] or "").strip().lower(),
+            dedupe_key = build_indicator_dedupe_key(
+                str(ind["canonical_name"]),
+                ind["value_num"],
+                str(ind["value_text"] or ""),
+                ind["unit"],
             )
             if dedupe_key in seen_ind_keys:
                 continue

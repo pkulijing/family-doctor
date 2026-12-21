@@ -40,6 +40,19 @@ from family_doctor.services.indicator_catalog import (
 
 router = APIRouter(prefix="/api/members", tags=["members"])
 
+_MEMBER_INDICATOR_STATS_CTE = """
+stats AS (
+    SELECT i.canonical_name,
+           COUNT(DISTINCT CASE WHEN i.status != 'not_done' THEN i.record_id END) AS record_count,
+           COUNT(DISTINCT CASE WHEN r.type = 'report' AND i.status != 'not_done' THEN i.record_id END) AS report_count,
+           COUNT(DISTINCT CASE WHEN r.type != 'report' AND i.status != 'not_done' THEN i.record_id END) AS visit_count
+    FROM checkup_indicators i
+    JOIN medical_records r ON r.id = i.record_id
+    WHERE i.member_id = ?
+    GROUP BY i.canonical_name
+)
+"""
+
 
 def _fetch_member_row(conn: Any, member_id: str) -> Any:
     row = conn.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
@@ -54,8 +67,9 @@ def _serialize_member(conn: Any, row: Any) -> dict[str, Any]:
         (row["id"],),
     ).fetchone()[0]
     abnormal_count = conn.execute(
-        """
-        WITH ranked AS (
+        f"""
+        WITH {_MEMBER_INDICATOR_STATS_CTE},
+        ranked AS (
             SELECT i.canonical_name, i.status,
                    ROW_NUMBER() OVER (
                        PARTITION BY i.canonical_name
@@ -67,9 +81,14 @@ def _serialize_member(conn: Any, row: Any) -> dict[str, Any]:
             JOIN medical_records r ON r.id = i.record_id
             WHERE i.member_id = ?
         )
-        SELECT COUNT(*) FROM ranked WHERE rn = 1 AND status IN ('high', 'low', 'abnormal')
+        SELECT COUNT(*)
+        FROM ranked rk
+        JOIN stats st ON st.canonical_name = rk.canonical_name
+        WHERE rk.rn = 1
+          AND (st.report_count >= 1 OR st.visit_count >= 2)
+          AND rk.status IN ('high', 'low', 'abnormal')
         """,
-        (row["id"],),
+        (row["id"], row["id"]),
     ).fetchone()[0]
     return {
         "id": row["id"],
@@ -222,15 +241,28 @@ def get_member_records(member_id: str, request: Request) -> list[dict[str, Any]]
         return [serialize_record(row) for row in rows]
 
 
+def _build_indicator_groups(items: list[IndicatorOut]) -> list[IndicatorGroupOut]:
+    grouped: dict[str, list[IndicatorOut]] = defaultdict(list)
+    for item in items:
+        grouped[item.category].append(item)
+    return [
+        IndicatorGroupOut(category=cat, items=cat_items)
+        for cat, cat_items in sorted(grouped.items(), key=lambda kv: kv[0])
+    ]
+
+
 @router.get("/{member_id}/indicators", response_model=MemberIndicatorsSummaryOut)
 def get_member_indicators_summary(member_id: str, request: Request) -> MemberIndicatorsSummaryOut:
     db = get_db(request)
     with db.connect() as conn:
+        conn.execute("BEGIN")
         _fetch_member_row(conn, member_id)
         rows = conn.execute(
-            """
-            WITH ranked AS (
-                SELECT i.*, m.name AS member_name, r.title AS record_title, r.hospital AS hospital,
+            f"""
+            WITH {_MEMBER_INDICATOR_STATS_CTE},
+            ranked AS (
+                SELECT i.*, m.name AS member_name, r.title AS record_title,
+                       r.hospital AS hospital, r.type AS record_type,
                        ROW_NUMBER() OVER (
                            PARTITION BY i.canonical_name
                            ORDER BY CASE WHEN i.status = 'not_done' THEN 1 ELSE 0 END ASC,
@@ -242,22 +274,48 @@ def get_member_indicators_summary(member_id: str, request: Request) -> MemberInd
                 JOIN medical_records r ON r.id = i.record_id
                 WHERE i.member_id = ?
             )
-            SELECT * FROM ranked WHERE rn = 1
-            ORDER BY category ASC, canonical_name ASC
+            SELECT rk.*, st.record_count, st.report_count, st.visit_count
+            FROM ranked rk
+            JOIN stats st ON st.canonical_name = rk.canonical_name
+            WHERE rk.rn = 1
+            ORDER BY rk.category ASC, rk.canonical_name ASC
             """,
-            (member_id,),
+            (member_id, member_id),
         ).fetchall()
+        conn.commit()
 
     latest_items = [IndicatorOut(**serialize_indicator(row)) for row in rows]
-    abnormal = [item for item in latest_items if item.status in ("high", "low", "abnormal")]
-    grouped: dict[str, list[IndicatorOut]] = defaultdict(list)
-    for item in latest_items:
-        grouped[item.category].append(item)
-
-    groups = [
-        IndicatorGroupOut(category=cat, items=items)
-        for cat, items in sorted(grouped.items(), key=lambda kv: kv[0])
+    checkup_items = [
+        item
+        for item in latest_items
+        if (item.report_count or 0) >= 1
+        or (
+            (item.report_count or 0) == 0
+            and (item.visit_count or 0) == 0
+            and item.record_type == "report"
+        )
     ]
+    followup_items = [item for item in latest_items if (item.visit_count or 0) >= 2]
+    visit_once_items = [
+        item
+        for item in latest_items
+        if (item.report_count or 0) == 0
+        and (
+            (item.visit_count or 0) == 1
+            or ((item.visit_count or 0) == 0 and item.record_type != "report")
+        )
+    ]
+    abnormal = [
+        item
+        for item in latest_items
+        if ((item.report_count or 0) >= 1 or (item.visit_count or 0) >= 2)
+        and item.status in ("high", "low", "abnormal")
+    ]
+    groups = _build_indicator_groups(latest_items)
+    checkup_groups = _build_indicator_groups(checkup_items)
+    followup_groups = _build_indicator_groups(followup_items)
+    visit_once_groups = _build_indicator_groups(visit_once_items)
+
     return MemberIndicatorsSummaryOut(
         member_id=member_id,
         total_count=len(latest_items),
@@ -265,6 +323,12 @@ def get_member_indicators_summary(member_id: str, request: Request) -> MemberInd
         categories=[g.category for g in groups],
         abnormal=abnormal,
         groups=groups,
+        checkup_count=len(checkup_items),
+        followup_count=len(followup_items),
+        visit_once_count=len(visit_once_items),
+        checkup_groups=checkup_groups,
+        followup_groups=followup_groups,
+        visit_once_groups=visit_once_groups,
     )
 
 
@@ -274,6 +338,7 @@ def _row_to_trend_point(row: Any) -> IndicatorTrendPointOut:
         id=row["id"],
         record_id=row["record_id"],
         record_title=row["record_title"],
+        record_type=row["record_type"] if "record_type" in keys else None,
         hospital=row["hospital"],
         measured_at=row["sort_date"],
         name=row["name"] if "name" in keys else None,
@@ -304,7 +369,7 @@ def get_member_indicator_trend(
         _fetch_member_row(conn, member_id)
         rows = conn.execute(
             """
-            SELECT i.*, r.title AS record_title, r.hospital AS hospital,
+            SELECT i.*, r.title AS record_title, r.type AS record_type, r.hospital AS hospital,
                    COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) AS sort_date
             FROM checkup_indicators i
             JOIN medical_records r ON r.id = i.record_id
@@ -349,7 +414,7 @@ def get_member_indicator_trend(
                     continue
                 p_rows = conn.execute(
                     """
-                    SELECT i.*, r.title AS record_title, r.hospital AS hospital,
+                    SELECT i.*, r.title AS record_title, r.type AS record_type, r.hospital AS hospital,
                            COALESCE(i.measured_at, r.visit_date, substr(i.created_at, 1, 10)) AS sort_date
                     FROM checkup_indicators i
                     JOIN medical_records r ON r.id = i.record_id

@@ -16,8 +16,12 @@ import {
   calcAge,
   formatConversionHint,
   formatIndicatorValue,
+  getSummaryCountForScope,
+  getSummaryGroupsForScope,
   INDICATOR_STATUS_LABELS,
+  type IndicatorScope,
   type IndicatorTrend,
+  indicatorSourceLabel,
   isAbnormalStatus,
   isLongIndicatorValue,
   type MedicalRecord,
@@ -42,6 +46,7 @@ export function MemberDetailPage() {
   const [symptoms, setSymptoms] = useState<SymptomLog[]>([]);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [activeTab, setActiveTab] = useState("records");
+  const [indicatorScope, setIndicatorScope] = useState<IndicatorScope>("checkup");
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +92,17 @@ export function MemberDetailPage() {
         setMember(m);
         setRecords(r);
         setSummary(s);
+        if (!silent) {
+          if (getSummaryGroupsForScope(s, "checkup").length > 0) {
+            setIndicatorScope("checkup");
+          } else if (getSummaryGroupsForScope(s, "followup").length > 0) {
+            setIndicatorScope("followup");
+          } else if (getSummaryGroupsForScope(s, "visit_once").length > 0) {
+            setIndicatorScope("visit_once");
+          } else {
+            setIndicatorScope("checkup");
+          }
+        }
         setSymptoms(sym);
         setMedications(med);
       } catch (err) {
@@ -268,7 +284,7 @@ export function MemberDetailPage() {
                 {member.blood_type && <Badge variant="outline">{member.blood_type}</Badge>}
               </div>
               <div className="text-xs text-muted-foreground">
-                共 {records.length} 条记录 · {summary?.total_count ?? 0} 项体检指标 ·{" "}
+                共 {records.length} 条记录 · {summary?.total_count ?? 0} 项健康指标 ·{" "}
                 {summary?.abnormal_count ?? 0} 项异常
               </div>
             </div>
@@ -296,7 +312,7 @@ export function MemberDetailPage() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="w-full sm:w-auto max-w-full overflow-x-auto justify-start">
           <TabsTrigger value="records">医疗记录 ({records.length})</TabsTrigger>
-          <TabsTrigger value="indicators">体检指标 ({summary?.total_count ?? 0})</TabsTrigger>
+          <TabsTrigger value="indicators">健康指标 ({summary?.total_count ?? 0})</TabsTrigger>
           <TabsTrigger value="symptoms">症状日记 ({symptoms.length})</TabsTrigger>
           <TabsTrigger value="medications">用药记录 ({medications.length})</TabsTrigger>
         </TabsList>
@@ -339,6 +355,28 @@ export function MemberDetailPage() {
         </TabsContent>
 
         <TabsContent value="indicators" className="space-y-4">
+          {summary && summary.total_count > 0 && (
+            <Tabs
+              value={indicatorScope}
+              onValueChange={(next) => {
+                if (next === "checkup" || next === "followup" || next === "visit_once") {
+                  setIndicatorScope(next);
+                }
+              }}
+            >
+              <TabsList className="w-full sm:w-auto max-w-full overflow-x-auto justify-start">
+                <TabsTrigger value="checkup">
+                  常规体检 ({getSummaryCountForScope(summary, "checkup")})
+                </TabsTrigger>
+                <TabsTrigger value="followup">
+                  专科随访 ({getSummaryCountForScope(summary, "followup")})
+                </TabsTrigger>
+                <TabsTrigger value="visit_once">
+                  单次就诊检查 ({getSummaryCountForScope(summary, "visit_once")})
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Switch
@@ -349,7 +387,7 @@ export function MemberDetailPage() {
               <Label htmlFor="member-only-abnormal">仅看异常项</Label>
             </div>
             <Link
-              to={`/indicators?member_id=${member.id}`}
+              to={`/indicators?member_id=${member.id}&tab=${indicatorScope}`}
               className="text-xs text-primary hover:underline flex items-center gap-1"
             >
               <Activity className="size-3.5" />
@@ -357,14 +395,18 @@ export function MemberDetailPage() {
             </Link>
           </div>
 
-          {!summary || summary.groups.length === 0 ? (
+          {!summary || getSummaryGroupsForScope(summary, indicatorScope).length === 0 ? (
             <Card>
               <CardContent className="py-10 text-center text-sm text-muted-foreground">
-                暂无结构化体检指标
+                {indicatorScope === "followup"
+                  ? "暂无门诊/检查连续复查（≥ 2 次）指标"
+                  : indicatorScope === "visit_once"
+                    ? "暂无单次就诊检查指标"
+                    : "暂无结构化健康指标"}
               </CardContent>
             </Card>
           ) : (
-            summary.groups.map((group) => {
+            getSummaryGroupsForScope(summary, indicatorScope).map((group) => {
               const items = onlyAbnormal
                 ? group.items.filter((i) => isAbnormalStatus(i.status))
                 : group.items;
@@ -378,6 +420,8 @@ export function MemberDetailPage() {
                     {items.map((ind) => {
                       const valueDisplay = formatIndicatorValue(ind.value_text, ind.unit);
                       const isLong = isLongIndicatorValue(ind.value_text, ind.unit);
+                      const recCount = ind.record_count ?? 0;
+                      const isMixed = (ind.report_count ?? 0) >= 1 && (ind.visit_count ?? 0) >= 1;
                       return (
                         <button
                           key={ind.id}
@@ -401,9 +445,24 @@ export function MemberDetailPage() {
                               <div className="text-xs font-medium text-foreground/90 leading-relaxed line-clamp-2 break-words">
                                 {valueDisplay}
                               </div>
-                              <div className="text-xs text-muted-foreground truncate">
-                                {ind.measured_at ?? "近期"}
-                                {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                              <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
+                                <span className="min-w-0 truncate">
+                                  {ind.measured_at ?? "近期"}
+                                  {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                                </span>
+                                {recCount >= 2 && (
+                                  <span className="font-medium text-foreground/70 shrink-0">
+                                    ×{recCount}
+                                  </span>
+                                )}
+                                {isMixed && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] py-0 px-1.5 shrink-0"
+                                  >
+                                    体检+门诊
+                                  </Badge>
+                                )}
                               </div>
                             </div>
                           ) : (
@@ -412,9 +471,24 @@ export function MemberDetailPage() {
                                 <div className="text-sm font-medium truncate">
                                   {ind.canonical_name}
                                 </div>
-                                <div className="text-xs text-muted-foreground truncate">
-                                  {ind.measured_at ?? "近期"}
-                                  {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                                <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
+                                  <span className="min-w-0 truncate">
+                                    {ind.measured_at ?? "近期"}
+                                    {ind.ref_range ? ` · 参考 ${ind.ref_range}` : ""}
+                                  </span>
+                                  {recCount >= 2 && (
+                                    <span className="font-medium text-foreground/70 shrink-0">
+                                      ×{recCount}
+                                    </span>
+                                  )}
+                                  {isMixed && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px] py-0 px-1.5 shrink-0"
+                                    >
+                                      体检+门诊
+                                    </Badge>
+                                  )}
                                 </div>
                               </div>
                               <div className="flex items-center gap-2 shrink-0 max-w-[55%]">
@@ -593,6 +667,7 @@ export function MemberDetailPage() {
                         const valueDisplay = formatIndicatorValue(p.value_text, p.unit);
                         const isLong = isLongIndicatorValue(p.value_text, p.unit);
                         const convHint = formatConversionHint(p);
+                        const srcLabel = indicatorSourceLabel(p.record_type);
                         return (
                           <div key={p.id} className="px-3 py-2 text-sm min-w-0">
                             {isLong ? (
@@ -610,12 +685,19 @@ export function MemberDetailPage() {
                                       {p.record_title ?? "查看原报告"}
                                     </Link>
                                   </div>
-                                  <Badge
-                                    variant={statusBadgeVariant(p.status)}
-                                    className="shrink-0"
-                                  >
-                                    {INDICATOR_STATUS_LABELS[p.status]}
-                                  </Badge>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {srcLabel && (
+                                      <Badge variant="outline" className="text-[11px]">
+                                        {srcLabel}
+                                      </Badge>
+                                    )}
+                                    <Badge
+                                      variant={statusBadgeVariant(p.status)}
+                                      className="shrink-0"
+                                    >
+                                      {INDICATOR_STATUS_LABELS[p.status]}
+                                    </Badge>
+                                  </div>
                                 </div>
                                 <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
                                   {valueDisplay}
@@ -638,8 +720,13 @@ export function MemberDetailPage() {
                                     {convHint ? ` · ${convHint}` : ""}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
+                                <div className="flex items-center gap-1.5 shrink-0">
                                   <span className="font-semibold">{valueDisplay}</span>
+                                  {srcLabel && (
+                                    <Badge variant="outline" className="text-[11px]">
+                                      {srcLabel}
+                                    </Badge>
+                                  )}
                                   <Badge
                                     variant={statusBadgeVariant(p.status)}
                                     className="shrink-0"

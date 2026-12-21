@@ -36,9 +36,11 @@ __all__ = [
     "IndicatorSpec",
     "NormalizedIndicator",
     "PairedIndicatorGroup",
+    "build_indicator_dedupe_key",
     "evaluate_indicator_status",
     "expand_and_normalize_indicator",
     "infer_category",
+    "is_acute_visit_sign",
     "is_invoice_like_indicator",
     "normalize_category",
     "normalize_indicator_name",
@@ -257,12 +259,6 @@ for _spec in _INDICATOR_SPECS:
         INDICATOR_ALIASES[_compact_key(_spec.code)] = _spec
     for _alias in _spec.aliases:
         INDICATOR_ALIASES[_compact_key(_alias)] = _spec
-
-# 按 specimen 索引的小范围别名表，确保上下文路由不串台
-_SPEC_BY_COMPACT_NAME: dict[str, IndicatorSpec] = {}
-for _spec in _INDICATOR_SPECS:
-    for _alias in (*_spec.aliases, _spec.canonical_name):
-        _SPEC_BY_COMPACT_NAME.setdefault(_compact_key(_alias), _spec)
 
 _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
@@ -903,9 +899,13 @@ def evaluate_indicator_status(
 
     if normalized_text == "未见" or normalized_text in _NORMAL_TOKENS:
         return "normal"
-    # 剥离否定式正常措辞（如“未见异常”、“无异常”），避免其子串“异常”掩盖正常或干扰真实病灶检测
+    # 剥离否定式正常措辞（如“未见异常”、“前列腺未见异常钙化”、“双肾未见结石及积液”、“未检出钙化”）
+    _neg_noun = (
+        r"(?:异常|血流信号|钙化|结节|囊肿|斑块|息肉|扩张|积液|结石|肌瘤|返流|反流|"
+        r"增生|硬化|占位|肿块|炎症|胃炎|食管炎|脂肪肝|错构瘤|动脉硬化)"
+    )
     scan_text = re.sub(
-        r"(?:未见明显|未见|未查见明显|未查见|无明显|无)\s*(?:异常|血流信号|钙化|结节|囊肿|斑块|息肉|扩张|积液)",
+        rf"(?:未见明显|未见|未查见明显|未查见|未检出明显|未检出|无明显|无)\s*(?:异常\s*)?{_neg_noun}(?:\s*(?:及|、|和|或)\s*(?:异常\s*)?{_neg_noun})*",
         "",
         normalized_text,
     )
@@ -971,6 +971,69 @@ def _parse_vision_ref_low(raw_ref: str | None) -> float | None:
 def _make_source_group_id(name: str, value_text: str) -> str:
     digest = hashlib.sha1(f"{name.strip()}|{value_text.strip()}".encode()).hexdigest()[:12]
     return f"grp_{digest}"
+
+
+_PRIMARY_NUM_PREFIX_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*[(（@]")
+_ACUTE_VISIT_SIGN_TOKENS = (
+    "主诉",
+    "现病史",
+    "既往史",
+    "个人史",
+    "家族史",
+    "过敏史",
+    "婚育史",
+    "月经史",
+    "压痛",
+    "叩痛",
+    "叩击痛",
+    "反跳痛",
+    "挤压征",
+    "肌紧张",
+    "活动受限",
+    "红肿",
+    "肿胀",
+    "皮疹",
+    "淤血",
+    "瘀斑",
+    "水疱",
+)
+
+
+def build_indicator_dedupe_key(
+    canonical_name: str,
+    value_num: float | None,
+    value_text: str,
+    unit: str | None,
+) -> tuple[str, str, str]:
+    """同记录指标去重键：支持无 value_num 时从括号/@ 前抽取主数值（如 '47.50' 与 '47.50 (7.11 mm)'）。"""
+    canon_k = canonical_name.strip().lower()
+    unit_k = (unit or "").strip().lower()
+    if value_num is not None:
+        return (canon_k, f"num:{float(value_num):g}", unit_k)
+    m = _PRIMARY_NUM_PREFIX_RE.match(value_text or "")
+    if m:
+        try:
+            return (canon_k, f"num:{float(m.group(1)):g}", unit_k)
+        except ValueError:
+            pass
+    return (canon_k, (value_text or "").strip().lower(), unit_k)
+
+
+def is_acute_visit_sign(
+    *,
+    name: str,
+    value_text: str = "",
+    canonical_code: str | None = None,
+    value_num: float | None = None,
+) -> bool:
+    """判断门诊病历条目是否为急性查体体征或病史段（目录内置项与数值测量项绝不误滤）。"""
+    del value_text
+    if canonical_code is not None or value_num is not None:
+        return False
+    compact = _compact_key(name)
+    if not compact:
+        return False
+    return any(tok in compact for tok in _ACUTE_VISIT_SIGN_TOKENS)
 
 
 def is_invoice_like_indicator(
@@ -1423,8 +1486,10 @@ def expand_and_normalize_indicator(
         inferred_cat = infer_category(canonical_name, norm_code)
         resolved_cat = norm_cat if norm_cat != "其他" else inferred_cat
 
-    if category_override and category_override.strip() and category_override.strip() != "其他":
-        resolved_cat = category_override.strip()
+    if category_override:
+        cleaned_cat_override = category_override.strip()
+        if cleaned_cat_override in CATEGORIES and cleaned_cat_override != "其他":
+            resolved_cat = cleaned_cat_override
 
     if canonical_name_override and canonical_name_override.strip() and spec is None:
         canonical_name = canonical_name_override.strip()

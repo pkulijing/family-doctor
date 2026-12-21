@@ -11,12 +11,12 @@ from typing import Any
 from family_doctor.routers.deps import load_json_list
 from family_doctor.services.indicator_normalizer import (
     NormalizedIndicator,
+    build_indicator_dedupe_key,
     expand_and_normalize_indicator,
     is_invoice_like_indicator,
 )
 
 _INVOICE_DOC_RE = re.compile(r"(?:收费票据|医疗收费|发票|收据|收费凭证|门诊收费)")
-_PRIMARY_NUM_PREFIX_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)")
 _MAX_SAMPLES = 30
 _FALSE_ABNORMAL_STATUSES = frozenset({"high", "low"})
 
@@ -54,16 +54,9 @@ def _row_is_invoice_doc(row: dict[str, Any]) -> bool:
 
 
 def _dedupe_key(item: NormalizedIndicator) -> tuple[str, str, str]:
-    unit_k = (item.unit or "").strip().lower()
-    if item.value_num is not None:
-        return (item.canonical_name.lower(), f"num:{item.value_num:g}", unit_k)
-    m = _PRIMARY_NUM_PREFIX_RE.match(item.value_text)
-    if m and ("(" in item.value_text or "（" in item.value_text or "@" in item.value_text):
-        try:
-            return (item.canonical_name.lower(), f"num:{float(m.group(1)):g}", unit_k)
-        except ValueError:
-            pass
-    return (item.canonical_name.lower(), item.value_text.strip().lower(), unit_k)
+    return build_indicator_dedupe_key(
+        item.canonical_name, item.value_num, item.value_text, item.unit
+    )
 
 
 def _is_richer(cand: NormalizedIndicator, exist: NormalizedIndicator) -> bool:
@@ -139,6 +132,33 @@ def _build_source_groups(rows: list[dict[str, Any]]) -> list[_SourceGroup]:
         )
 
     for (record_id, gid), g_rows in grouped.items():
+        if len(g_rows) < 2:
+            # 孤立残缺组（另一侧子项已被删除或编辑解绑）：退化为独立单行，防止复活旧子项
+            row = g_rows[0]
+            groups.append(
+                _SourceGroup(
+                    record_id=record_id,
+                    member_id=str(row["member_id"]),
+                    member_gender=str(row["member_gender"]) if row.get("member_gender") else None,
+                    record_title=str(row["record_title"]) if row.get("record_title") else None,
+                    record_is_invoice=_row_is_invoice_doc(row),
+                    measured_at=str(row["measured_at"]) if row.get("measured_at") else None,
+                    existing_rows=[row],
+                    raw_category=str(row["category"]) if row.get("category") is not None else None,
+                    raw_name=str(row.get("name") or ""),
+                    raw_value_text=str(row.get("value_text") or ""),
+                    raw_unit=str(row["unit"]) if row.get("unit") is not None else None,
+                    raw_ref_range=str(row["ref_range"])
+                    if row.get("ref_range") is not None
+                    else None,
+                    code=str(row["code"]) if row.get("code") else None,
+                    explicit_status=str(row["status"]) if row.get("status") else None,
+                    notes=_clean_original_note(str(row["notes"]) if row.get("notes") else None),
+                    source_group_id=None,
+                )
+            )
+            continue
+
         first = g_rows[0]
         raw_cat = (
             first.get("raw_category")
@@ -157,6 +177,17 @@ def _build_source_groups(rows: list[dict[str, Any]]) -> list[_SourceGroup]:
             if first.get("raw_ref_range") is not None
             else first.get("ref_range")
         )
+        merged_note_parts: list[str] = []
+        seen_notes: set[str] = set()
+        for g_row in g_rows:
+            cleaned = _clean_original_note(str(g_row["notes"]) if g_row.get("notes") else None)
+            if not cleaned:
+                continue
+            for part in cleaned.split("；"):
+                p = part.strip()
+                if p and p not in seen_notes:
+                    seen_notes.add(p)
+                    merged_note_parts.append(p)
         groups.append(
             _SourceGroup(
                 record_id=record_id,
@@ -173,7 +204,7 @@ def _build_source_groups(rows: list[dict[str, Any]]) -> list[_SourceGroup]:
                 raw_ref_range=str(raw_ref) if raw_ref is not None else None,
                 code=None,
                 explicit_status=None,
-                notes=_clean_original_note(str(first["notes"]) if first.get("notes") else None),
+                notes="；".join(merged_note_parts) if merged_note_parts else None,
                 source_group_id=gid,
             )
         )

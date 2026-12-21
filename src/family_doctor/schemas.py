@@ -128,6 +128,10 @@ class IndicatorOut(BaseModel):
     raw_unit: str | None = None
     raw_ref_range: str | None = None
     source_group_id: str | None = None
+    record_type: RecordType | None = None
+    record_count: int | None = None
+    report_count: int | None = None
+    visit_count: int | None = None
     created_at: str
 
 
@@ -143,12 +147,19 @@ class MemberIndicatorsSummaryOut(BaseModel):
     categories: list[str]
     abnormal: list[IndicatorOut]
     groups: list[IndicatorGroupOut]
+    checkup_count: int = 0
+    followup_count: int = 0
+    visit_once_count: int = 0
+    checkup_groups: list[IndicatorGroupOut] = Field(default_factory=list)
+    followup_groups: list[IndicatorGroupOut] = Field(default_factory=list)
+    visit_once_groups: list[IndicatorGroupOut] = Field(default_factory=list)
 
 
 class IndicatorTrendPointOut(BaseModel):
     id: str
     record_id: str
     record_title: str | None = None
+    record_type: RecordType | None = None
     hospital: str | None = None
     measured_at: str
     name: str | None = None
