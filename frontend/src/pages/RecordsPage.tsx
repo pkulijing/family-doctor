@@ -1,4 +1,4 @@
-import { FileText, Paperclip, Plus, Search } from "lucide-react";
+import { FileText, Layers, Paperclip, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
@@ -79,10 +79,16 @@ export function RecordsPage() {
             支持按医院、标题、正文及体检指标名全文检索
           </p>
         </div>
-        <Button onClick={() => navigate("/records/add")}>
-          <Plus className="size-4" />
-          新建记录
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => navigate("/records/batch")}>
+            <Layers className="size-4" />
+            批量导入
+          </Button>
+          <Button onClick={() => navigate("/records/add")}>
+            <Plus className="size-4" />
+            新建记录
+          </Button>
+        </div>
       </div>
 
       {/* 多维筛选条 */}

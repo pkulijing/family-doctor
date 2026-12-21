@@ -112,6 +112,45 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON medications(member_id, is_active DESC, start_date DESC);
         """,
     ),
+    (
+        2,
+        """
+        CREATE TABLE IF NOT EXISTS import_batches (
+            id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'queued'
+                CHECK (status IN ('queued', 'processing', 'completed')),
+            merge_same_visit INTEGER NOT NULL DEFAULT 1,
+            explicit_member_id TEXT REFERENCES members(id) ON DELETE SET NULL,
+            total_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS import_tasks (
+            id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+            original_name TEXT NOT NULL,
+            attachment_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'processing', 'completed', 'needs_member', 'failed')),
+            record_id TEXT REFERENCES medical_records(id) ON DELETE SET NULL,
+            merged_into_existing INTEGER NOT NULL DEFAULT 0,
+            member_action TEXT,
+            patient_name TEXT,
+            patient_gender TEXT,
+            parsed_json TEXT,
+            warnings_json TEXT NOT NULL DEFAULT '[]',
+            error_message TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_import_tasks_batch
+            ON import_tasks(batch_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_import_tasks_status
+            ON import_tasks(status, created_at ASC);
+        """,
+    ),
 )
 
 

@@ -1,9 +1,15 @@
 import type {
+  AIImportResult,
   AIParseResult,
   AISettings,
   AISettingsUpdate,
   AITestResult,
+  Gender,
   HealthInfo,
+  ImportBatchDetail,
+  ImportBatchFilesResult,
+  ImportBatchSummary,
+  ImportTaskAssignResult,
   Indicator,
   IndicatorInput,
   IndicatorTrend,
@@ -13,6 +19,7 @@ import type {
   Member,
   MemberIndicatorsSummary,
   MemberPayload,
+  RecordType,
   SymptomLog,
 } from "@/types";
 
@@ -205,6 +212,80 @@ export const medicationsApi = {
 };
 
 export const aiApi = {
+  importFiles: (
+    files: File[],
+    options?: {
+      memberId?: string;
+      type?: RecordType;
+      autoCreateMember?: boolean;
+      mergeSameVisit?: boolean;
+    },
+  ) => {
+    const fd = new FormData();
+    for (const f of files) fd.append("files", f);
+    if (options?.memberId) fd.append("member_id", options.memberId);
+    if (options?.type) fd.append("type", options.type);
+    if (options?.autoCreateMember !== undefined) {
+      fd.append("auto_create_member", String(options.autoCreateMember));
+    }
+    if (options?.mergeSameVisit !== undefined) {
+      fd.append("merge_same_visit", String(options.mergeSameVisit));
+    }
+    return request<AIImportResult>("/ai/import", {
+      method: "POST",
+      body: fd,
+      timeoutMs: 320000,
+    });
+  },
+  createBatch: (payload?: { merge_same_visit?: boolean; member_id?: string | null }) =>
+    request<ImportBatchSummary>("/ai/batches", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
+  uploadBatchFiles: (batchId: string, files: File[]) => {
+    const fd = new FormData();
+    for (const f of files) fd.append("files", f);
+    return request<ImportBatchFilesResult>(`/ai/batches/${encodeURIComponent(batchId)}/files`, {
+      method: "POST",
+      body: fd,
+      timeoutMs: 120000,
+    });
+  },
+  listBatches: (limit = 20) => request<ImportBatchSummary[]>(`/ai/batches?limit=${limit}`),
+  getBatch: (batchId: string) =>
+    request<ImportBatchDetail>(`/ai/batches/${encodeURIComponent(batchId)}`),
+  assignTaskMember: (
+    batchId: string,
+    taskId: string,
+    payload: {
+      member_id?: string;
+      new_member_name?: string;
+      new_member_gender?: Gender | null;
+      apply_to_same_name?: boolean;
+    },
+  ) =>
+    request<ImportTaskAssignResult>(
+      `/ai/batches/${encodeURIComponent(batchId)}/tasks/${encodeURIComponent(taskId)}/assign-member`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  retryTask: (batchId: string, taskId: string) =>
+    request<ImportBatchDetail>(
+      `/ai/batches/${encodeURIComponent(batchId)}/tasks/${encodeURIComponent(taskId)}/retry`,
+      { method: "POST" },
+    ),
+  retryFailedTasks: (batchId: string) =>
+    request<ImportBatchDetail>(`/ai/batches/${encodeURIComponent(batchId)}/retry-failed`, {
+      method: "POST",
+    }),
+  deleteTask: (batchId: string, taskId: string) =>
+    request<ImportBatchDetail>(
+      `/ai/batches/${encodeURIComponent(batchId)}/tasks/${encodeURIComponent(taskId)}`,
+      { method: "DELETE" },
+    ),
+  deleteBatch: (batchId: string) =>
+    request<{ deleted: boolean }>(`/ai/batches/${encodeURIComponent(batchId)}`, {
+      method: "DELETE",
+    }),
   parseFiles: (files: File[]) => {
     const fd = new FormData();
     for (const f of files) fd.append("files", f);

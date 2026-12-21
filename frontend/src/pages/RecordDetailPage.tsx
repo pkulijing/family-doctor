@@ -1,6 +1,16 @@
-import { ArrowLeft, Download, Edit3, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Loader2,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { aiApi, indicatorsApi, recordsApi } from "@/api/client";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -20,6 +30,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  type AIImportMemberAction,
   type AIParseResult,
   formatFileSize,
   formatIndicatorValue,
@@ -34,11 +45,38 @@ import {
   statusBadgeVariant,
 } from "@/types";
 
+interface ImportNotice {
+  memberAction: AIImportMemberAction;
+  memberName: string;
+  indicatorCount: number;
+  abnormalCount: number;
+  mergedIntoExisting?: boolean;
+  warnings: string[];
+}
+
+function formatImportMemberText(action: AIImportMemberAction, memberName: string): string {
+  switch (action) {
+    case "matched":
+      return `已自动匹配成员「${memberName}」`;
+    case "created":
+      return `已识别受检者并自动新建成员「${memberName}」`;
+    case "fallback_single":
+      return `报告未检测到姓名，已默认归档至唯一成员「${memberName}」`;
+    default:
+      return `已归档至「${memberName}」`;
+  }
+}
+
 export function RecordDetailPage() {
   const { id } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+
+  const initialNotice =
+    (location.state as { importNotice?: ImportNotice } | null)?.importNotice ?? null;
+  const [importNotice, setImportNotice] = useState<ImportNotice | null>(initialNotice);
 
   const [record, setRecord] = useState<MedicalRecordDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -344,6 +382,40 @@ export function RecordDetailPage() {
           </Button>
         </div>
       </div>
+
+      {importNotice && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="size-4 shrink-0" />
+              <span>
+                AI 自动识别入库成功：
+                {formatImportMemberText(importNotice.memberAction, importNotice.memberName)}
+              </span>
+            </div>
+            <div className="text-xs opacity-90">
+              {importNotice.mergedIntoExisting ? "已自动合并至同日同院就诊记录；" : ""}
+              共提取 {importNotice.indicatorCount} 项指标
+              {importNotice.abnormalCount > 0 ? `（${importNotice.abnormalCount} 项异常）` : ""}
+              ，如有需要可点击右上角「编辑」或「补录指标」微调。
+            </div>
+            {importNotice.warnings.map((w) => (
+              <div key={w} className="text-xs text-amber-600 dark:text-amber-300">
+                • {w}
+              </div>
+            ))}
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0 text-current hover:bg-emerald-500/20"
+            aria-label="关闭入库提示"
+            onClick={() => setImportNotice(null)}
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">

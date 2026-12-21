@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime as dt
 import json
 import mimetypes
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -30,20 +31,64 @@ _MAX_TEXT_CHUNKS = 12
 _MAX_VISION_IMAGES = 24
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _VALID_RECORD_TYPES = frozenset({"report", "diagnosis", "examination", "prescription", "symptom"})
+_PATIENT_NAME_PREFIX_RE = re.compile(r"^(?:受检者|受检人|体检人|姓名|患者|病人)\s*[:：]\s*")
+_CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
+_PLACEHOLDER_NAMES = frozenset(
+    {
+        "未知",
+        "无",
+        "空",
+        "未填写",
+        "未提供",
+        "不详",
+        "null",
+        "none",
+        "n/a",
+        "-",
+        "--",
+        "本人",
+    }
+)
+_VISIT_DATE_RE = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?:\s*日)?")
+_HOSPITAL_NOISE_RE = re.compile(r"[\s()（）\-—·.。、,，]")
+_GENERIC_HOSPITAL_NAMES = frozenset(
+    {
+        "人民医院",
+        "中心医院",
+        "第一医院",
+        "第二医院",
+        "中医院",
+        "附属医院",
+        "综合医院",
+        "妇幼保健院",
+        "儿童医院",
+        "社区医院",
+        "卫生服务中心",
+    }
+)
 
 _SYSTEM_PROMPT = (
     "你是专业的中文医疗单据与体检报告结构化提取助手。"
     "请严格依据输入内容提取信息，不要编造未出现的数值或结论。"
+    "输入可能是综合体检报告、门诊/住院病历、诊断证明、化验/影像检查单、处方笺或医疗收费票据（发票）：\n"
+    "- 综合体检报告：type 填 report\n"
+    "- 门诊/住院病历、诊断证明：type 填 diagnosis\n"
+    "- 检验/化验/影像检查报告：type 填 examination\n"
+    "- 处方笺/药单：type 填 prescription，并在 content 中完整列出药名、规格与用法用量\n"
+    "- 医疗收费票据/发票：type 可填 diagnosis 或 examination，务必提取 patient_name、hospital、visit_date、department，"
+    'title 标注"医疗收费票据"，content 记明收费项目与金额，以便合并到当次就诊。\n'
     "仅输出一个合法 JSON 对象，字段如下：\n"
     "{\n"
     '  "type": "report | diagnosis | examination | prescription | symptom",\n'
-    '  "title": "简要标题，如 2026年度体检报告",\n'
+    '  "patient_name": "受检者或患者真实姓名（如报告中出现，注意区分受检者姓名与医生/主检医师姓名；未出现则填 null）",\n'
+    '  "patient_gender": "male | female（仅在报告明确标注受检者性别时填写，否则填 null）",\n'
+    '  "title": "简要标题，如 2026年度体检报告 / 呼吸内科门诊病历 / 医疗收费票据",\n'
     '  "hospital": "医院或体检机构名称",\n'
     '  "department": "科室",\n'
     '  "doctor": "医生姓名",\n'
     '  "visit_date": "YYYY-MM-DD",\n'
     '  "ai_summary": "重点结论、异常项与建议摘要（2-4句）",\n'
-    '  "content": "关键诊疗信息或检查结论",\n'
+    '  "content": "关键诊疗信息、检查结论、处方用药或收费明细",\n'
     '  "indicators": [\n'
     "    {\n"
     '      "name": "指标名称",\n'
@@ -58,6 +103,94 @@ _SYSTEM_PROMPT = (
     "  ]\n"
     "}"
 )
+
+
+def normalize_visit_date(raw: str | None) -> str | None:
+    """将常见中文/斜杠/点号日期规范化为合法 YYYY-MM-DD。"""
+    if not raw or not isinstance(raw, str):
+        return None
+    match = _VISIT_DATE_RE.search(raw.strip())
+    if not match:
+        return None
+    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    try:
+        parsed = dt.date(year, month, day)
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def normalize_hospital_name(raw: str | None) -> str:
+    """归一化医院名称用于同次就诊比对，占位词返回空串。"""
+    if not raw or not isinstance(raw, str):
+        return ""
+    stripped = raw.strip()
+    if not stripped or stripped.casefold() in _PLACEHOLDER_NAMES:
+        return ""
+    cleaned = _HOSPITAL_NOISE_RE.sub("", stripped).casefold()
+    if not cleaned or cleaned in _PLACEHOLDER_NAMES:
+        return ""
+    return cleaned
+
+
+def hospitals_match(a: str | None, b: str | None) -> bool:
+    """判断两条记录是否属于同一家医院（归一化相等，或非泛化名称安全包含）。"""
+    na = normalize_hospital_name(a)
+    nb = normalize_hospital_name(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(shorter) < 4 or shorter in _GENERIC_HOSPITAL_NAMES:
+        return False
+    return shorter in longer
+
+
+def normalize_patient_name(raw: str | None) -> str | None:
+    """规范化 AI 提取的受检者姓名，折叠中文间空格并过滤占位词。"""
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = _PATIENT_NAME_PREFIX_RE.sub("", raw.strip()).strip()
+    if not cleaned:
+        return None
+    cleaned = _CJK_SPACE_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or cleaned.casefold() in _PLACEHOLDER_NAMES or len(cleaned) > 50:
+        return None
+    return cleaned
+
+
+def normalize_patient_gender(raw: str | None) -> Literal["male", "female"] | None:
+    """规范化受检者性别为 male / female。"""
+    if not raw or not isinstance(raw, str):
+        return None
+    token = raw.strip().casefold()
+    if token in {"男", "male", "m"}:
+        return "male"
+    if token in {"女", "female", "f"}:
+        return "female"
+    return None
+
+
+def _member_match_key(name: str) -> str:
+    return re.sub(r"\s+", "", name).casefold()
+
+
+def match_member_by_name(
+    members: Sequence[Mapping[str, Any]],
+    patient_name: str | None,
+) -> Mapping[str, Any] | None:
+    """按归一化姓名精确匹配家庭成员。"""
+    normalized = normalize_patient_name(patient_name)
+    if not normalized:
+        return None
+    target_key = _member_match_key(normalized)
+    for member in members:
+        candidate = member["name"]
+        if isinstance(candidate, str) and _member_match_key(candidate) == target_key:
+            return member
+    return None
 
 
 class AIConfigurationError(ValueError):
@@ -118,6 +251,8 @@ class _RawParsePayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     type: str | None = None
+    patient_name: str | None = None
+    patient_gender: str | None = None
     title: str | None = None
     hospital: str | None = None
     department: str | None = None
@@ -138,6 +273,7 @@ class _RawParsePayload(BaseModel):
             or any(
                 isinstance(val, str) and val.strip()
                 for val in (
+                    self.patient_name,
                     self.title,
                     self.hospital,
                     self.department,
@@ -189,6 +325,8 @@ class AIParseResult:
     """AI 解析后的聚合结果。"""
 
     type: str = "report"
+    patient_name: str | None = None
+    patient_gender: Literal["male", "female"] | None = None
     title: str | None = None
     hospital: str | None = None
     department: str | None = None
@@ -203,6 +341,8 @@ class AIParseResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "type": self.type,
+            "patient_name": self.patient_name,
+            "patient_gender": self.patient_gender,
             "title": self.title,
             "hospital": self.hospital,
             "department": self.department,
@@ -297,10 +437,10 @@ def _default_client_factory(
 
 
 def _normalize_raw_indicator(raw: _RawIndicator) -> ParsedIndicator | None:
-    raw_name = raw.name.strip()
+    raw_name = raw.name.strip()[:200]
     if not raw_name:
         return None
-    val_text = str(raw.value_text).strip()
+    val_text = str(raw.value_text).strip()[:2000]
     canonical_name, normalized_code, inferred_category = normalize_indicator_name(
         raw_name, raw.code
     )
@@ -330,10 +470,23 @@ def _normalize_raw_indicator(raw: _RawIndicator) -> ParsedIndicator | None:
 
 
 def _merge_payload(
-    target: AIParseResult, payload: _RawParsePayload, seen_keys: dict[tuple[str, str, str], int]
-) -> None:
-    if payload.type and payload.type.strip() in _VALID_RECORD_TYPES and target.type == "report":
+    target: AIParseResult,
+    payload: _RawParsePayload,
+    seen_keys: dict[tuple[str, str, str], int],
+    *,
+    type_locked: bool,
+) -> bool:
+    if payload.type and payload.type.strip() in _VALID_RECORD_TYPES and not type_locked:
         target.type = payload.type.strip()
+        type_locked = True
+    if not target.patient_name:
+        normalized_name = normalize_patient_name(payload.patient_name)
+        if normalized_name:
+            target.patient_name = normalized_name
+    if not target.patient_gender:
+        normalized_gender = normalize_patient_gender(payload.patient_gender)
+        if normalized_gender:
+            target.patient_gender = normalized_gender
     for field_name in (
         "title",
         "hospital",
@@ -344,13 +497,11 @@ def _merge_payload(
         "content",
     ):
         incoming = getattr(payload, field_name)
-        if (
-            incoming
-            and isinstance(incoming, str)
-            and incoming.strip()
-            and not getattr(target, field_name)
-        ):
-            setattr(target, field_name, incoming.strip())
+        if not incoming or not isinstance(incoming, str):
+            continue
+        cleaned = normalize_visit_date(incoming) if field_name == "visit_date" else incoming.strip()
+        if cleaned and not getattr(target, field_name):
+            setattr(target, field_name, cleaned)
 
     for raw_ind in payload.indicators:
         normalized = _normalize_raw_indicator(raw_ind)
@@ -369,6 +520,7 @@ def _merge_payload(
             continue
         seen_keys[dedupe_key] = len(target.indicators)
         target.indicators.append(normalized)
+    return type_locked
 
 
 def _extract_message_content(response: Any) -> tuple[str, str | None]:
@@ -425,13 +577,16 @@ async def parse_medical_files(
     *,
     client_factory: Callable[..., Any] | None = None,
     text_chunk_size: int = _DEFAULT_CHUNK_SIZE,
+    default_type: str = "report",
 ) -> AIParseResult:
     """解析一份或多份医疗附件（图片或 PDF）并聚合为结构化记录。"""
     if not files:
         raise AIParseError("没有可解析的附件")
     _validate_config(runtime_cfg)
 
-    result = AIParseResult()
+    resolved_default_type = default_type if default_type in _VALID_RECORD_TYPES else "report"
+    result = AIParseResult(type=resolved_default_type)
+    type_locked = False
     seen_keys: dict[tuple[str, str, str], int] = {}
     raw_outputs: list[str] = []
     text_blocks: list[str] = []
@@ -503,7 +658,7 @@ async def parse_medical_files(
                     user_content=prompt,
                 )
                 raw_outputs.append(raw_text)
-                _merge_payload(result, payload, seen_keys)
+                type_locked = _merge_payload(result, payload, seen_keys, type_locked=type_locked)
                 if finish_reason == "length":
                     result.warnings.append("模型输出因长度截断，请人工核对指标完整性。")
 
@@ -530,7 +685,7 @@ async def parse_medical_files(
                     user_content=content_parts,
                 )
                 raw_outputs.append(raw_text)
-                _merge_payload(result, payload, seen_keys)
+                type_locked = _merge_payload(result, payload, seen_keys, type_locked=type_locked)
                 if finish_reason == "length":
                     result.warnings.append("模型输出因长度截断，请人工核对指标完整性。")
     except (AIConfigurationError, AIParseError):

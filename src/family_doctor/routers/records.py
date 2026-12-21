@@ -14,11 +14,11 @@ from pydantic import ValidationError
 from family_doctor.routers.deps import (
     cleanup_attachments,
     escape_like,
+    fetch_record_detail,
     get_db,
     get_storage,
+    insert_indicators,
     load_json_list,
-    prepare_indicator_fields,
-    serialize_indicator,
     serialize_record,
 )
 from family_doctor.schemas import DeleteOut, IndicatorInput, RecordDetailOut, RecordOut
@@ -28,36 +28,6 @@ from family_doctor.services.indicator_normalizer import normalize_indicator_name
 router = APIRouter(prefix="/api/records", tags=["records"])
 
 _VALID_TYPES = frozenset({"report", "diagnosis", "examination", "prescription", "symptom"})
-
-
-def _fetch_record_detail(conn: Any, record_id: str) -> dict[str, Any]:
-    row = conn.execute(
-        """
-        SELECT r.*, m.name AS member_name,
-               (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id) AS indicator_count,
-               (SELECT COUNT(*) FROM checkup_indicators i WHERE i.record_id = r.id AND i.status != 'normal') AS abnormal_count
-        FROM medical_records r
-        JOIN members m ON m.id = r.member_id
-        WHERE r.id = ?
-        """,
-        (record_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="医疗记录不存在")
-    ind_rows = conn.execute(
-        """
-        SELECT i.*, m.name AS member_name, r.title AS record_title, r.hospital AS hospital
-        FROM checkup_indicators i
-        JOIN members m ON m.id = i.member_id
-        JOIN medical_records r ON r.id = i.record_id
-        WHERE i.record_id = ?
-        ORDER BY i.category ASC, i.created_at ASC, i.rowid ASC
-        """,
-        (record_id,),
-    ).fetchall()
-    detail = serialize_record(row)
-    detail["indicators"] = [serialize_indicator(r) for r in ind_rows]
-    return detail
 
 
 def _parse_tags_json(tags_json: str | None) -> list[str]:
@@ -100,59 +70,6 @@ def _parse_keep_ids(keep_attachment_ids: str | None) -> set[str] | None:
     if not isinstance(raw, list):
         raise HTTPException(status_code=400, detail="keep_attachment_ids 必须为数组")
     return {str(item) for item in raw}
-
-
-def _insert_indicators(
-    conn: Any,
-    *,
-    record_id: str,
-    member_id: str,
-    default_measured_at: str | None,
-    items: list[IndicatorInput],
-) -> None:
-    for item in items:
-        prepared = prepare_indicator_fields(
-            name=item.name,
-            value_text=item.value_text,
-            canonical_name_override=item.canonical_name,
-            code=item.code,
-            category=item.category,
-            value_num=item.value_num,
-            unit=item.unit,
-            ref_low=item.ref_low,
-            ref_high=item.ref_high,
-            ref_range=item.ref_range,
-            status=item.status,
-            measured_at=item.measured_at or default_measured_at,
-            notes=item.notes,
-        )
-        conn.execute(
-            """
-            INSERT INTO checkup_indicators (
-                id, record_id, member_id, category, name, canonical_name, code,
-                value_num, value_text, unit, ref_low, ref_high, ref_range,
-                status, measured_at, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                uuid.uuid4().hex,
-                record_id,
-                member_id,
-                prepared["category"],
-                prepared["name"],
-                prepared["canonical_name"],
-                prepared["code"],
-                prepared["value_num"],
-                prepared["value_text"],
-                prepared["unit"],
-                prepared["ref_low"],
-                prepared["ref_high"],
-                prepared["ref_range"],
-                prepared["status"],
-                prepared["measured_at"],
-                prepared["notes"],
-            ),
-        )
 
 
 @router.get("", response_model=list[RecordOut])
@@ -231,7 +148,7 @@ def get_record(record_id: str, request: Request) -> dict[str, Any]:
     db = get_db(request)
     with db.connect() as conn:
         conn.execute("BEGIN")
-        detail = _fetch_record_detail(conn, record_id)
+        detail = fetch_record_detail(conn, record_id)
         conn.commit()
         return detail
 
@@ -318,14 +235,14 @@ async def create_record(
                 ),
             )
             if indicators:
-                _insert_indicators(
+                insert_indicators(
                     conn,
                     record_id=record_id,
                     member_id=member_id,
                     default_measured_at=clean_date,
                     items=indicators,
                 )
-            detail = _fetch_record_detail(conn, record_id)
+            detail = fetch_record_detail(conn, record_id)
             conn.commit()
             return detail
 
@@ -466,7 +383,7 @@ async def update_record(
             )
             if parsed_indicators is not None:
                 conn.execute("DELETE FROM checkup_indicators WHERE record_id = ?", (record_id,))
-                _insert_indicators(
+                insert_indicators(
                     conn,
                     record_id=record_id,
                     member_id=target_member_id,
@@ -488,7 +405,7 @@ async def update_record(
                         """,
                         (final_visit_date, record_id, old_visit_date),
                     )
-            detail = _fetch_record_detail(conn, record_id)
+            detail = fetch_record_detail(conn, record_id)
             conn.commit()
             return detail, removed
 

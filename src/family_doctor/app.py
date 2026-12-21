@@ -26,6 +26,7 @@ from family_doctor.routers import (
     settings,
     symptoms,
 )
+from family_doctor.services.batch_importer import BatchImportWorker
 from family_doctor.services.file_storage import FileStorage
 from family_doctor.services.settings_service import SettingsService
 
@@ -56,14 +57,24 @@ def create_app(
     db.initialize()
     storage = FileStorage(data_dir / "uploads")
     settings_service = SettingsService(db, cfg)
+    batch_worker = BatchImportWorker(
+        db,
+        storage,
+        settings_service,
+        ai_client_factory=ai_client_factory,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        yield
+        await batch_worker.start()
         try:
-            db.checkpoint()
-        except (sqlite3.Error, OSError) as exc:
-            logger.warning("SQLite WAL checkpoint on shutdown failed: %s", exc)
+            yield
+        finally:
+            await batch_worker.stop()
+            try:
+                db.checkpoint()
+            except (sqlite3.Error, OSError) as exc:
+                logger.warning("SQLite WAL checkpoint on shutdown failed: %s", exc)
 
     app = FastAPI(
         title="家庭医生 · 家庭健康档案",
@@ -74,6 +85,7 @@ def create_app(
     app.state.db = db
     app.state.storage = storage
     app.state.settings_service = settings_service
+    app.state.batch_worker = batch_worker
     app.state.ai_client_factory = ai_client_factory
 
     app.include_router(health.router)

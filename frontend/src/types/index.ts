@@ -201,6 +201,10 @@ export interface AITestResult {
 
 export interface AIParseResult {
   type: RecordType;
+  patient_name?: string | null;
+  patient_gender?: Gender | null;
+  matched_member_id?: string | null;
+  matched_member_name?: string | null;
   title: string | null;
   hospital: string | null;
   department: string | null;
@@ -211,6 +215,78 @@ export interface AIParseResult {
   ocr_raw: string;
   indicators: IndicatorInput[];
   warnings: string[];
+}
+
+export type AIImportMemberAction =
+  "matched" | "created" | "specified" | "fallback_single" | "needs_selection";
+
+export interface AIImportResult {
+  status: "created" | "needs_member";
+  record: MedicalRecordDetail | null;
+  parsed: AIParseResult;
+  member_action: AIImportMemberAction;
+  merged_into_existing?: boolean;
+  warnings: string[];
+}
+
+export type ImportBatchStatus = "queued" | "processing" | "completed";
+export type ImportTaskStatus = "pending" | "processing" | "completed" | "needs_member" | "failed";
+
+export interface ImportTask {
+  id: string;
+  batch_id: string;
+  original_name: string;
+  attachment: Attachment;
+  status: ImportTaskStatus;
+  record_id: string | null;
+  record_title: string | null;
+  member_id: string | null;
+  member_name: string | null;
+  visit_date: string | null;
+  hospital: string | null;
+  record_type: RecordType | null;
+  indicator_count: number;
+  merged_into_existing: boolean;
+  member_action: string | null;
+  patient_name: string | null;
+  patient_gender: Gender | null;
+  ai_summary: string | null;
+  warnings: string[];
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImportBatchSummary {
+  id: string;
+  status: ImportBatchStatus;
+  merge_same_visit: boolean;
+  explicit_member_id: string | null;
+  explicit_member_name: string | null;
+  total_count: number;
+  pending_count: number;
+  processing_count: number;
+  completed_count: number;
+  needs_member_count: number;
+  failed_count: number;
+  merged_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImportBatchDetail extends ImportBatchSummary {
+  tasks: ImportTask[];
+}
+
+export interface ImportBatchFilesResult {
+  batch: ImportBatchSummary;
+  added_tasks: ImportTask[];
+  rejected: string[];
+}
+
+export interface ImportTaskAssignResult {
+  assigned_count: number;
+  batch: ImportBatchDetail;
 }
 
 export interface HealthInfo {

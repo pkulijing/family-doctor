@@ -15,6 +15,11 @@ from family_doctor.services.ai_parser import (
     ParseInputFile,
     check_connection,
     extract_json_object,
+    hospitals_match,
+    match_member_by_name,
+    normalize_patient_gender,
+    normalize_patient_name,
+    normalize_visit_date,
     parse_medical_files,
 )
 
@@ -209,3 +214,76 @@ async def test_check_connection_success_and_failure() -> None:
     fail_res = await check_connection(cfg, client_factory=lambda **_: fail_client)
     assert fail_res.ok is False
     assert "connection refused" in fail_res.message
+
+
+def test_normalize_patient_name_and_gender_and_match() -> None:
+    assert normalize_patient_name("李 靖") == "李靖"
+    assert normalize_patient_name("姓名：李 靖") == "李靖"
+    assert normalize_patient_name("受检人: 张三") == "张三"
+    assert normalize_patient_name("John Doe") == "John Doe"
+    assert normalize_patient_name("未知") is None
+    assert normalize_patient_name("本人") is None
+    assert normalize_patient_name("  ") is None
+
+    assert normalize_patient_gender("男") == "male"
+    assert normalize_patient_gender("FEMALE") == "female"
+    assert normalize_patient_gender("未知") is None
+
+    members = [{"id": "m1", "name": "李靖"}, {"id": "m2", "name": "王芳"}]
+    assert match_member_by_name(members, "李 靖") == members[0]
+    assert match_member_by_name(members, "姓名：王芳") == members[1]
+    assert match_member_by_name(members, "赵六") is None
+
+
+@pytest.mark.anyio
+async def test_parse_extracts_patient_name_gender_and_long_value(tmp_path: Path) -> None:
+    img = tmp_path / "report.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    long_text = "前列腺形态大小正常，轮廓光整，实质回声不均匀。" * 15
+    assert len(long_text) > 250
+    fake_client = _FakeClient(
+        [
+            _make_response(
+                json.dumps(
+                    {
+                        "type": "report",
+                        "patient_name": "姓名：李 靖",
+                        "patient_gender": "男",
+                        "title": "2026年度体检报告",
+                        "indicators": [
+                            {
+                                "name": "前列腺彩超",
+                                "value_text": long_text,
+                                "status": "abnormal",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        ]
+    )
+    cfg = AIRuntimeConfig(base_url="https://example.com/v1", api_key="sk-test", model="m1")
+    result = await parse_medical_files(
+        [ParseInputFile(path=img, original_name="report.png", kind="image", mime_type="image/png")],
+        cfg,
+        client_factory=lambda **_: fake_client,
+    )
+    assert result.patient_name == "李靖"
+    assert result.patient_gender == "male"
+    assert result.indicators[0].value_text == long_text
+    assert len(result.indicators[0].value_text) > 250
+
+
+def test_normalize_visit_date_and_hospitals_match() -> None:
+    assert normalize_visit_date("2025年4月5日") == "2025-04-05"
+    assert normalize_visit_date("2025/04/05 14:30:00") == "2025-04-05"
+    assert normalize_visit_date("2025.4.5") == "2025-04-05"
+    assert normalize_visit_date("2025-02-30") is None
+    assert normalize_visit_date("无效日期") is None
+
+    assert hospitals_match("北京协和医院", "中国医学科学院北京协和医院") is True
+    assert hospitals_match("北京大学第一医院（西城院区）", "北京大学第一医院(西城院区)") is True
+    assert hospitals_match("北京协和医院", "北京天坛医院") is False
+    assert hospitals_match("人民医院", "北京市人民医院") is False
+    assert hospitals_match("未知", "北京协和医院") is False

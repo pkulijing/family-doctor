@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "@/components/AppShell";
 import { ThemeProvider } from "@/components/theme-provider";
+import { BatchImportPage } from "@/pages/BatchImportPage";
 import { HomePage } from "@/pages/HomePage";
 import { IndicatorsPage } from "@/pages/IndicatorsPage";
 import { MemberDetailPage } from "@/pages/MemberDetailPage";
@@ -25,6 +26,8 @@ export function App() {
             <Route path="members/:id" element={<MemberDetailPage />} />
             <Route path="members/:id/edit" element={<MemberFormPage />} />
             <Route path="records" element={<RecordsPage />} />
+            <Route path="records/batch" element={<BatchImportPage />} />
+            <Route path="records/batch/:batchId" element={<BatchImportPage />} />
             <Route path="records/add" element={<RecordFormPage />} />
             <Route path="records/:id" element={<RecordDetailPage />} />
             <Route path="records/:id/edit" element={<RecordFormPage />} />

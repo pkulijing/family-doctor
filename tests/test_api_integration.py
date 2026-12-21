@@ -244,3 +244,150 @@ def test_full_family_doctor_workflow_and_static_hosting(tmp_path: Path) -> None:
     assert client.delete(f"/api/records/{r2['id']}").status_code == 200
     assert not (cfg.data_dir / "uploads" / r2_att).exists()
     assert client.get("/api/indicators", params={"record_id": r2["id"]}).json() == []
+
+
+def test_ai_import_auto_match_merge_and_needs_member(tmp_path: Path) -> None:
+    long_finding = "前列腺形态大小正常，轮廓光整，实质回声不均匀，内可见点状强回声灶。" * 8
+    assert len(long_finding) > 250
+
+    payload_queue: list[dict[str, object]] = [
+        # 场景 A：报告姓名含空格，自动匹配已有成员「李靖」，且含超 200 字长描述指标
+        {
+            "type": "report",
+            "patient_name": "李 靖",
+            "patient_gender": "男",
+            "title": "2026年度体检报告",
+            "hospital": "美年大健康",
+            "visit_date": "2026年4月1日",
+            "indicators": [
+                {
+                    "name": "前列腺彩超",
+                    "value_text": long_finding,
+                    "status": "abnormal",
+                }
+            ],
+        },
+        # 场景 B：同人 + 同日 + 同医院的复查/处方 → 自动合并进同一条记录
+        {
+            "type": "prescription",
+            "patient_name": "李靖",
+            "title": "门诊处方笺",
+            "hospital": "美年大健康门诊部",
+            "visit_date": "2026/04/01",
+            "content": "非那雄胺片 5mg 每日一次",
+            "indicators": [
+                {
+                    "name": "空腹血糖",
+                    "value_text": "5.4",
+                    "unit": "mmol/L",
+                    "ref_range": "3.9-6.1",
+                }
+            ],
+        },
+        # 场景 C：未建档姓名「王芳」→ 严格模式默认返回 needs_member，不自动新建成员且清理附件
+        {
+            "type": "report",
+            "patient_name": "姓名：王芳",
+            "patient_gender": "女",
+            "title": "2026王芳体检报告",
+            "visit_date": "2026-05-01",
+            "indicators": [],
+        },
+        # 场景 D：无姓名且仅 1 位成员 → 同样返回 needs_member，不静默回退
+        {
+            "type": "report",
+            "patient_name": None,
+            "title": "未知归属报告",
+            "indicators": [],
+        },
+    ]
+
+    class _QueueCompletions:
+        async def create(self, **_kwargs: Any) -> Any:
+            payload = payload_queue.pop(0)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)),
+                    )
+                ]
+            )
+
+    class _QueueClient:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=_QueueCompletions())
+
+        async def close(self) -> None:
+            return None
+
+    cfg = AppConfig(
+        data_dir=tmp_path / "import-data",
+        ai_base_url="https://fake.ai/v1",
+        ai_api_key="sk-secret",
+        ai_model="fake-model",
+    )
+    app = create_app(cfg, ai_client_factory=lambda **_: _QueueClient())
+    client = TestClient(app)
+
+    # 先创建 1 位成员「李靖」
+    m1 = client.post("/api/members", json={"name": "李靖", "relation": "本人"}).json()
+    pdf_bytes = _build_pdf_bytes("Checkup report text content")
+
+    # 场景 A：自动匹配并新建记录
+    res_a = client.post(
+        "/api/ai/import",
+        files=[("files", ("lijing-2026.pdf", pdf_bytes, "application/pdf"))],
+    )
+    assert res_a.status_code == 200
+    body_a = res_a.json()
+    assert body_a["status"] == "created"
+    assert body_a["member_action"] == "matched"
+    assert body_a["merged_into_existing"] is False
+    assert body_a["record"]["member_id"] == m1["id"]
+    assert body_a["record"]["visit_date"] == "2026-04-01"
+    assert body_a["record"]["indicators"][0]["value_text"] == long_finding
+    first_record_id = body_a["record"]["id"]
+
+    # 场景 B：同人同日同医院自动合并
+    res_b = client.post(
+        "/api/ai/import",
+        files=[("files", ("prescription-2026.pdf", pdf_bytes, "application/pdf"))],
+    )
+    assert res_b.status_code == 200
+    body_b = res_b.json()
+    assert body_b["status"] == "created"
+    assert body_b["merged_into_existing"] is True
+    assert body_b["record"]["id"] == first_record_id
+    assert body_b["record"]["type"] == "report"
+    assert len(body_b["record"]["attachments"]) == 2
+    assert len(body_b["record"]["indicators"]) == 2
+    assert "非那雄胺片" in (body_b["record"]["content"] or "")
+    assert "处方" in body_b["record"]["tags"]
+
+    # 场景 C：未建档新姓名默认 needs_member 且不建档不留孤儿附件
+    uploads_dir = cfg.data_dir / "uploads"
+    before_files = {p.name for p in uploads_dir.iterdir()}
+    res_c = client.post(
+        "/api/ai/import",
+        files=[("files", ("wangfang-2026.pdf", pdf_bytes, "application/pdf"))],
+    )
+    assert res_c.status_code == 200
+    body_c = res_c.json()
+    assert body_c["status"] == "needs_member"
+    assert body_c["member_action"] == "needs_selection"
+    assert body_c["parsed"]["patient_name"] == "王芳"
+    assert len(client.get("/api/members").json()) == 1
+    assert {p.name for p in uploads_dir.iterdir()} == before_files
+
+    # 场景 D：无姓名且仅 1 位成员也返回 needs_member 且清理附件
+    res_d = client.post(
+        "/api/ai/import",
+        files=[("files", ("unknown.pdf", pdf_bytes, "application/pdf"))],
+    )
+    assert res_d.status_code == 200
+    body_d = res_d.json()
+    assert body_d["status"] == "needs_member"
+    assert body_d["member_action"] == "needs_selection"
+    assert body_d["record"] is None
+    assert {p.name for p in uploads_dir.iterdir()} == before_files

@@ -61,7 +61,7 @@ class IndicatorInput(BaseModel):
     canonical_name: str | None = None
     code: str | None = None
     value_num: float | None = Field(default=None, allow_inf_nan=False)
-    value_text: str = Field(..., max_length=200)
+    value_text: str = Field(..., max_length=2000)
     unit: str | None = None
     ref_low: float | None = Field(default=None, allow_inf_nan=False)
     ref_high: float | None = Field(default=None, allow_inf_nan=False)
@@ -81,7 +81,7 @@ class IndicatorUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     code: str | None = None
     value_num: float | None = Field(default=None, allow_inf_nan=False)
-    value_text: str | None = Field(default=None, max_length=200)
+    value_text: str | None = Field(default=None, max_length=2000)
     unit: str | None = None
     ref_low: float | None = Field(default=None, allow_inf_nan=False)
     ref_high: float | None = Field(default=None, allow_inf_nan=False)
@@ -304,6 +304,10 @@ class ParsedIndicatorOut(BaseModel):
 
 class AIParseOut(BaseModel):
     type: RecordType
+    patient_name: str | None = None
+    patient_gender: Gender | None = None
+    matched_member_id: str | None = None
+    matched_member_name: str | None = None
     title: str | None = None
     hospital: str | None = None
     department: str | None = None
@@ -314,6 +318,93 @@ class AIParseOut(BaseModel):
     ocr_raw: str
     indicators: list[ParsedIndicatorOut]
     warnings: list[str]
+
+
+AIImportMemberAction = Literal[
+    "matched", "created", "specified", "fallback_single", "needs_selection"
+]
+
+
+class AIImportOut(BaseModel):
+    status: Literal["created", "needs_member"]
+    record: RecordDetailOut | None = None
+    parsed: AIParseOut
+    member_action: AIImportMemberAction
+    merged_into_existing: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+ImportBatchStatus = Literal["queued", "processing", "completed"]
+ImportTaskStatus = Literal["pending", "processing", "completed", "needs_member", "failed"]
+
+
+class ImportBatchCreate(BaseModel):
+    merge_same_visit: bool = True
+    member_id: str | None = None
+
+
+class ImportTaskOut(BaseModel):
+    id: str
+    batch_id: str
+    original_name: str
+    attachment: AttachmentOut
+    status: ImportTaskStatus
+    record_id: str | None = None
+    record_title: str | None = None
+    member_id: str | None = None
+    member_name: str | None = None
+    visit_date: str | None = None
+    hospital: str | None = None
+    record_type: RecordType | None = None
+    indicator_count: int = 0
+    merged_into_existing: bool = False
+    member_action: str | None = None
+    patient_name: str | None = None
+    patient_gender: Gender | None = None
+    ai_summary: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    error_message: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ImportBatchSummaryOut(BaseModel):
+    id: str
+    status: ImportBatchStatus
+    merge_same_visit: bool
+    explicit_member_id: str | None = None
+    explicit_member_name: str | None = None
+    total_count: int
+    pending_count: int
+    processing_count: int
+    completed_count: int
+    needs_member_count: int
+    failed_count: int
+    merged_count: int
+    created_at: str
+    updated_at: str
+
+
+class ImportBatchDetailOut(ImportBatchSummaryOut):
+    tasks: list[ImportTaskOut]
+
+
+class ImportBatchFilesOut(BaseModel):
+    batch: ImportBatchSummaryOut
+    added_tasks: list[ImportTaskOut]
+    rejected: list[str]
+
+
+class ImportTaskAssignMemberRequest(BaseModel):
+    member_id: str | None = None
+    new_member_name: str | None = Field(default=None, max_length=100)
+    new_member_gender: Gender | None = None
+    apply_to_same_name: bool = False
+
+
+class ImportTaskAssignOut(BaseModel):
+    assigned_count: int
+    batch: ImportBatchDetailOut
 
 
 class HealthOut(BaseModel):

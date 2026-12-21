@@ -4,18 +4,20 @@ import {
   ChevronRight,
   FileText,
   HeartPulse,
+  Layers,
   Plus,
   Upload,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { membersApi, recordsApi } from "@/api/client";
+import { aiApi, membersApi, recordsApi } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   formatIndicatorValue,
+  type ImportBatchSummary,
   INDICATOR_STATUS_LABELS,
   type Indicator,
   type MedicalRecord,
@@ -30,6 +32,7 @@ export function HomePage() {
   const [records, setRecords] = useState<MedicalRecord[]>([]);
   const [abnormalList, setAbnormalList] = useState<Indicator[]>([]);
   const [totalAbnormalCount, setTotalAbnormalCount] = useState(0);
+  const [activeBatchAlert, setActiveBatchAlert] = useState<ImportBatchSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,10 +41,18 @@ export function HomePage() {
     async function load() {
       try {
         setLoading(true);
-        const [mList, rList] = await Promise.all([membersApi.list(), recordsApi.list()]);
+        const [mList, rList, bList] = await Promise.all([
+          membersApi.list(),
+          recordsApi.list(),
+          aiApi.listBatches(5).catch(() => [] as ImportBatchSummary[]),
+        ]);
         if (!active) return;
         setMembers(mList);
         setRecords(rList.slice(0, 6));
+        const attentionBatch =
+          bList.find((b) => b.pending_count + b.processing_count > 0 || b.needs_member_count > 0) ??
+          null;
+        setActiveBatchAlert(attentionBatch);
 
         let partialFailed = 0;
         const summaries = await Promise.all(
@@ -101,16 +112,40 @@ export function HomePage() {
             <Upload className="size-4" />
             上传体检报告
           </Button>
+          <Button variant="secondary" onClick={() => navigate("/records/batch")}>
+            <Layers className="size-4" />
+            批量导入照片
+          </Button>
           <Button variant="outline" onClick={() => navigate("/records/add")}>
             <Plus className="size-4" />
             添加就诊记录
           </Button>
-          <Button variant="secondary" onClick={() => navigate("/symptoms/add")}>
+          <Button variant="ghost" onClick={() => navigate("/symptoms/add")}>
             <HeartPulse className="size-4" />
             记录症状
           </Button>
         </div>
       </div>
+
+      {activeBatchAlert && (
+        <Link
+          to={`/records/batch/${activeBatchAlert.id}`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-sm text-sky-700 dark:text-sky-300 hover:bg-sky-500/15 transition-colors"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Layers className="size-4 shrink-0" />
+            <span className="truncate">
+              {activeBatchAlert.pending_count + activeBatchAlert.processing_count > 0
+                ? `批量导入队列正在处理（剩余 ${activeBatchAlert.pending_count + activeBatchAlert.processing_count} 项）`
+                : `批量导入有 ${activeBatchAlert.needs_member_count} 项待指派成员`}
+            </span>
+          </div>
+          <span className="text-xs font-medium flex items-center gap-0.5 shrink-0">
+            去查看
+            <ChevronRight className="size-3.5" />
+          </span>
+        </Link>
+      )}
 
       {error && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">

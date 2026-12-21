@@ -12,6 +12,7 @@ vi.mock("pdfjs-dist", () => ({
 
 import { AppShell } from "@/components/AppShell";
 import { ThemeProvider } from "@/components/theme-provider";
+import { BatchImportPage } from "@/pages/BatchImportPage";
 import { HomePage } from "@/pages/HomePage";
 import { IndicatorsPage } from "@/pages/IndicatorsPage";
 import { MemberDetailPage } from "@/pages/MemberDetailPage";
@@ -96,6 +97,12 @@ const mockIndicatorSummary = {
 };
 
 beforeEach(() => {
+  if (!URL.createObjectURL) {
+    URL.createObjectURL = vi.fn(() => "blob:mock-preview");
+  }
+  if (!URL.revokeObjectURL) {
+    URL.revokeObjectURL = vi.fn();
+  }
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     let body: unknown = [];
@@ -184,11 +191,448 @@ describe("核心页面冒烟渲染", () => {
     expect(screen.getByLabelText("关键词")).toBeInTheDocument();
   });
 
-  it("RecordFormPage 渲染上传区与 AI 识别按钮", async () => {
+  it("RecordFormPage 默认进入 AI 自动识别入库，选文件后自动入库并跳转详情横幅", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url === "/api/ai/import" && init?.method === "POST") {
+        body = {
+          status: "created",
+          member_action: "matched",
+          warnings: [],
+          parsed: {
+            type: "report",
+            patient_name: "张三",
+            matched_member_id: "m1",
+            matched_member_name: "张三",
+            title: "2026年度体检报告",
+            hospital: "协和医院",
+            department: "体检中心",
+            doctor: null,
+            visit_date: "2026-04-10",
+            ai_summary: "空腹血糖偏高",
+            content: null,
+            ocr_raw: "",
+            indicators: mockAbnormal,
+            warnings: [],
+          },
+          record: { ...mockRecords[0], indicators: mockAbnormal },
+        };
+      } else if (url.startsWith("/api/records/r1")) {
+        body = { ...mockRecords[0], indicators: mockAbnormal };
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      } else if (url.startsWith("/api/health")) {
+        body = { status: "ok", db_ok: true, ai_configured: true, data_dir: "/app/data" };
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { container } = render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records/add"]}>
+          <Routes>
+            <Route path="/records/add" element={<RecordFormPage />} />
+            <Route path="/records/:id" element={<RecordDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("上传体检报告 / 添加记录")).toBeInTheDocument());
+    expect(screen.getByLabelText("归属成员（选填）")).toHaveValue("");
+
+    const fileInput = container.querySelector("#ai-import-files") as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    const pdfFile = new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await waitFor(() =>
+      expect(screen.getByText(/AI 自动识别入库成功：已自动匹配成员「张三」/)).toBeInTheDocument(),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/ai/import",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("RecordFormPage AI 识别未检出姓名时显示精简选成员卡并支持切换手动录入", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url === "/api/ai/import" && init?.method === "POST") {
+        body = {
+          status: "needs_member",
+          member_action: "needs_selection",
+          record: null,
+          warnings: [],
+          parsed: {
+            type: "report",
+            patient_name: null,
+            title: "无姓名体检报告",
+            hospital: "市一医院",
+            department: null,
+            doctor: null,
+            visit_date: "2026-04-12",
+            ai_summary: null,
+            content: null,
+            ocr_raw: "",
+            indicators: mockAbnormal,
+            warnings: [],
+          },
+        };
+      } else if (url === "/api/records" && init?.method === "POST") {
+        body = { ...mockRecords[0], id: "r2", title: "无姓名体检报告", indicators: mockAbnormal };
+      } else if (url.startsWith("/api/records/r2")) {
+        body = { ...mockRecords[0], id: "r2", title: "无姓名体检报告", indicators: mockAbnormal };
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      } else if (url.startsWith("/api/health")) {
+        body = { status: "ok", db_ok: true, ai_configured: true, data_dir: "/app/data" };
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const { container } = render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records/add"]}>
+          <Routes>
+            <Route path="/records/add" element={<RecordFormPage />} />
+            <Route path="/records/:id" element={<RecordDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("上传体检报告 / 添加记录")).toBeInTheDocument());
+    const fileInput = container.querySelector("#ai-import-files") as HTMLInputElement;
+    const pdfFile = new File(["%PDF-1.4"], "noname.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await waitFor(() =>
+      expect(screen.getByText("报告已识别完成，请选择归属成员直接入库")).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("结构化体检指标")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /张三/ }));
+    await waitFor(() => expect(screen.getByText(/AI 自动识别入库成功/)).toBeInTheDocument());
+    expect(screen.getByText("无姓名体检报告")).toBeInTheDocument();
+  });
+
+  it("RecordFormPage 支持手动录入切换及未配置 AI 提示", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      } else if (url.startsWith("/api/health")) {
+        body = { status: "ok", db_ok: true, ai_configured: false, data_dir: "/app/data" };
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
     renderPage(<RecordFormPage />, "/records/add");
-    await waitFor(() => expect(screen.getByText("添加体检 / 就诊记录")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/尚未配置 AI 接口/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "切换为手动录入" }));
+    await waitFor(() => expect(screen.getByLabelText("家庭成员")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "AI 智能识别" })).toBeInTheDocument();
-    expect(screen.getByLabelText("家庭成员")).toBeInTheDocument();
+  });
+
+  it("RecordFormPage 多文件自动创建后台批次并跳转进度页", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url === "/api/ai/batches" && init?.method === "POST") {
+        body = {
+          id: "b1",
+          status: "queued",
+          merge_same_visit: true,
+          total_count: 0,
+          pending_count: 0,
+          processing_count: 0,
+          completed_count: 0,
+          needs_member_count: 0,
+          failed_count: 0,
+          merged_count: 0,
+          created_at: "2026-04-12 10:00:00",
+          updated_at: "2026-04-12 10:00:00",
+        };
+      } else if (url === "/api/ai/batches/b1/files" && init?.method === "POST") {
+        body = { batch: { id: "b1" }, added_tasks: [], rejected: [] };
+      } else if (url === "/api/ai/batches/b1") {
+        body = {
+          id: "b1",
+          status: "completed",
+          merge_same_visit: true,
+          total_count: 2,
+          pending_count: 0,
+          processing_count: 0,
+          completed_count: 2,
+          needs_member_count: 0,
+          failed_count: 0,
+          merged_count: 1,
+          created_at: "2026-04-12 10:00:00",
+          updated_at: "2026-04-12 10:00:00",
+          tasks: [],
+        };
+      } else if (url.startsWith("/api/ai/batches")) {
+        body = [];
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      } else if (url.startsWith("/api/health")) {
+        body = { status: "ok", db_ok: true, ai_configured: true, data_dir: "/app/data" };
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { container } = render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records/add"]}>
+          <Routes>
+            <Route path="/records/add" element={<RecordFormPage />} />
+            <Route path="/records/batch/:batchId" element={<BatchImportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("上传体检报告 / 添加记录")).toBeInTheDocument());
+    const fileInput = container.querySelector("#ai-import-files") as HTMLInputElement;
+    const f1 = new File(["img1"], "a.png", { type: "image/png" });
+    const f2 = new File(["img2"], "b.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [f1, f2] } });
+
+    await waitFor(() => expect(screen.getByText("批量导入历史单据")).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/ai/batches",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("BatchImportPage 支持同名一键新建归档、已合并标记与失败重试", async () => {
+    const baseBatch = {
+      id: "b1",
+      status: "completed" as const,
+      merge_same_visit: true,
+      explicit_member_id: null,
+      explicit_member_name: null,
+      total_count: 4,
+      pending_count: 0,
+      processing_count: 0,
+      completed_count: 1,
+      needs_member_count: 2,
+      failed_count: 1,
+      merged_count: 1,
+      created_at: "2026-04-12 10:00:00",
+      updated_at: "2026-04-12 10:05:00",
+      tasks: [
+        {
+          id: "t1",
+          batch_id: "b1",
+          original_name: "wf1.png",
+          attachment: {
+            id: "a1",
+            filename: "wf1.png",
+            url: "/uploads/wf1.png",
+            original_name: "wf1.png",
+            mime_type: "image/png",
+            size: 1024,
+            kind: "image" as const,
+          },
+          status: "needs_member" as const,
+          record_id: null,
+          record_title: "皮肤科病历",
+          member_id: null,
+          member_name: null,
+          visit_date: "2025-06-20",
+          hospital: "天坛医院",
+          record_type: "diagnosis" as const,
+          indicator_count: 0,
+          merged_into_existing: false,
+          member_action: "needs_selection",
+          patient_name: "王芳",
+          patient_gender: "female" as const,
+          ai_summary: "皮炎",
+          warnings: [],
+          error_message: null,
+          created_at: "2026-04-12 10:00:00",
+          updated_at: "2026-04-12 10:01:00",
+        },
+        {
+          id: "t2",
+          batch_id: "b1",
+          original_name: "wf2.png",
+          attachment: {
+            id: "a2",
+            filename: "wf2.png",
+            url: "/uploads/wf2.png",
+            original_name: "wf2.png",
+            mime_type: "image/png",
+            size: 1024,
+            kind: "image" as const,
+          },
+          status: "needs_member" as const,
+          record_id: null,
+          record_title: "皮肤科处方",
+          member_id: null,
+          member_name: null,
+          visit_date: "2025-06-20",
+          hospital: "天坛医院",
+          record_type: "prescription" as const,
+          indicator_count: 0,
+          merged_into_existing: false,
+          member_action: "needs_selection",
+          patient_name: "王芳",
+          patient_gender: "female" as const,
+          ai_summary: null,
+          warnings: [],
+          error_message: null,
+          created_at: "2026-04-12 10:00:00",
+          updated_at: "2026-04-12 10:01:00",
+        },
+        {
+          id: "t3",
+          batch_id: "b1",
+          original_name: "ok.png",
+          attachment: {
+            id: "a3",
+            filename: "ok.png",
+            url: "/uploads/ok.png",
+            original_name: "ok.png",
+            mime_type: "image/png",
+            size: 1024,
+            kind: "image" as const,
+          },
+          status: "completed" as const,
+          record_id: "r1",
+          record_title: "2026年度体检报告",
+          member_id: "m1",
+          member_name: "张三",
+          visit_date: "2026-04-10",
+          hospital: "协和医院",
+          record_type: "report" as const,
+          indicator_count: 3,
+          merged_into_existing: true,
+          member_action: "matched",
+          patient_name: "张三",
+          patient_gender: "male" as const,
+          ai_summary: null,
+          warnings: [],
+          error_message: null,
+          created_at: "2026-04-12 10:00:00",
+          updated_at: "2026-04-12 10:01:00",
+        },
+        {
+          id: "t4",
+          batch_id: "b1",
+          original_name: "bad.png",
+          attachment: {
+            id: "a4",
+            filename: "bad.png",
+            url: "/uploads/bad.png",
+            original_name: "bad.png",
+            mime_type: "image/png",
+            size: 1024,
+            kind: "image" as const,
+          },
+          status: "failed" as const,
+          record_id: null,
+          record_title: null,
+          member_id: null,
+          member_name: null,
+          visit_date: null,
+          hospital: null,
+          record_type: null,
+          indicator_count: 0,
+          merged_into_existing: false,
+          member_action: null,
+          patient_name: null,
+          patient_gender: null,
+          ai_summary: null,
+          warnings: [],
+          error_message: "AI 接口超时",
+          created_at: "2026-04-12 10:00:00",
+          updated_at: "2026-04-12 10:01:00",
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url === "/api/ai/batches/b1/tasks/t1/assign-member" && init?.method === "POST") {
+        body = {
+          assigned_count: 2,
+          batch: {
+            ...baseBatch,
+            completed_count: 3,
+            needs_member_count: 0,
+            tasks: baseBatch.tasks.map((t) =>
+              t.id === "t1" || t.id === "t2"
+                ? { ...t, status: "completed", member_name: "王芳" }
+                : t,
+            ),
+          },
+        };
+      } else if (url === "/api/ai/batches/b1") {
+        body = baseBatch;
+      } else if (url.startsWith("/api/ai/batches")) {
+        body = [baseBatch];
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      } else if (url.startsWith("/api/health")) {
+        body = { status: "ok", db_ok: true, ai_configured: true, data_dir: "/app/data" };
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records/batch/b1"]}>
+          <Routes>
+            <Route path="/records/batch/:batchId" element={<BatchImportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("批量导入历史单据")).toBeInTheDocument());
+    expect(screen.getByText("已合并至同次就诊")).toBeInTheDocument();
+    expect(screen.getByText("AI 接口超时")).toBeInTheDocument();
+
+    const bulkBtn = screen.getByRole("button", { name: "新建「王芳」并归档全部 2 项" });
+    fireEvent.click(bulkBtn);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/ai/batches/b1/tasks/t1/assign-member",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            new_member_name: "王芳",
+            new_member_gender: "female",
+            apply_to_same_name: true,
+          }),
+        }),
+      ),
+    );
   });
 
   it("IndicatorsPage 渲染指标列表与趋势图", async () => {
