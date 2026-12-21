@@ -178,6 +178,12 @@ class RecordDetailOut(RecordOut):
     indicators: list[IndicatorOut]
 
 
+class RecordMergeRequest(BaseModel):
+    target_record_id: str = Field(..., min_length=1)
+    source_record_ids: list[str] = Field(..., min_length=1)
+    title: str | None = Field(default=None, max_length=200)
+
+
 class SymptomCreate(BaseModel):
     member_id: str
     symptom: str = Field(..., min_length=1, max_length=200)

@@ -1,11 +1,14 @@
 import {
   ArrowLeft,
   CheckCircle2,
+  CheckSquare,
   Download,
   Edit3,
+  GitMerge,
   Loader2,
   Plus,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -22,6 +25,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -40,10 +44,35 @@ import {
   type IndicatorInput,
   type IndicatorStatus,
   isLongIndicatorValue,
+  type MedicalRecord,
   type MedicalRecordDetail,
   RECORD_TYPE_LABELS,
   statusBadgeVariant,
 } from "@/types";
+
+function parseDateMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+  if (!match) return null;
+  const ts = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(ts) ? null : ts;
+}
+
+function isLikelyRelatedRecord(base: MedicalRecord, candidate: MedicalRecord): boolean {
+  const baseMs = parseDateMs(base.visit_date);
+  const candMs = parseDateMs(candidate.visit_date);
+  if (baseMs === null || candMs === null) return false;
+  const deltaDays = Math.abs(candMs - baseMs) / 86_400_000;
+  const hA = (base.hospital ?? "").replace(/[\s()（）\-—·.。]/g, "").toLowerCase();
+  const hB = (candidate.hospital ?? "").replace(/[\s()（）\-—·.。]/g, "").toLowerCase();
+  const sameHospital = Boolean(
+    hA &&
+      hB &&
+      (hA === hB || (Math.min(hA.length, hB.length) >= 4 && (hA.includes(hB) || hB.includes(hA)))),
+  );
+  if (sameHospital && deltaDays <= 14) return true;
+  return deltaDays <= 7;
+}
 
 interface ImportNotice {
   memberAction: AIImportMemberAction;
@@ -76,7 +105,10 @@ export function RecordDetailPage() {
 
   const initialNotice =
     (location.state as { importNotice?: ImportNotice } | null)?.importNotice ?? null;
+  const initialMergeNotice =
+    (location.state as { mergeNotice?: string } | null)?.mergeNotice ?? null;
   const [importNotice, setImportNotice] = useState<ImportNotice | null>(initialNotice);
+  const [mergeNotice, setMergeNotice] = useState<string | null>(initialMergeNotice);
 
   const [record, setRecord] = useState<MedicalRecordDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -106,6 +138,15 @@ export function RecordDetailPage() {
   const [indRef, setIndRef] = useState("");
   const [indCat, setIndCat] = useState("");
   const [indStatus, setIndStatus] = useState<IndicatorStatus | "">("");
+
+  // 手动合并其他记录到当前记录
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeCandidates, setMergeCandidates] = useState<MedicalRecord[]>([]);
+  const [mergeLoading, setMergeLoading] = useState(false);
+  const [mergeQuery, setMergeQuery] = useState("");
+  const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
+  const [merging, setMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -315,6 +356,66 @@ export function RecordDetailPage() {
     }
   };
 
+  const openMergeModal = async () => {
+    if (!record) return;
+    setMergeOpen(true);
+    setMergeQuery("");
+    setSelectedMergeIds([]);
+    setMergeError(null);
+    setMergeLoading(true);
+    try {
+      const list = await recordsApi.list({ member_id: record.member_id });
+      if (!mountedRef.current) return;
+      const others = list.filter((item) => item.id !== record.id);
+      others.sort((a, b) => {
+        const relA = isLikelyRelatedRecord(record, a) ? 0 : 1;
+        const relB = isLikelyRelatedRecord(record, b) ? 0 : 1;
+        if (relA !== relB) return relA - relB;
+        return (b.visit_date ?? "").localeCompare(a.visit_date ?? "");
+      });
+      setMergeCandidates(others);
+    } catch (err) {
+      if (mountedRef.current) {
+        setMergeError(err instanceof Error ? err.message : "加载候选记录失败");
+      }
+    } finally {
+      if (mountedRef.current) setMergeLoading(false);
+    }
+  };
+
+  const toggleMergeCandidate = (candId: string) => {
+    setSelectedMergeIds((prev) =>
+      prev.includes(candId) ? prev.filter((item) => item !== candId) : [...prev, candId],
+    );
+  };
+
+  const handleConfirmDetailMerge = async () => {
+    if (!record || selectedMergeIds.length === 0 || merging) return;
+    setMergeError(null);
+    setMerging(true);
+    try {
+      const count = selectedMergeIds.length;
+      const updated = await recordsApi.merge({
+        target_record_id: record.id,
+        source_record_ids: selectedMergeIds,
+      });
+      if (!mountedRef.current) return;
+      setRecord(updated);
+      const firstPdf = updated.attachments.find((a) => a.kind === "pdf");
+      setActivePdfId((prev) =>
+        prev && updated.attachments.some((a) => a.id === prev) ? prev : (firstPdf?.id ?? null),
+      );
+      setMergeOpen(false);
+      setMergeNotice(`已将 ${count} 条关联记录合并到当前记录。`);
+    } catch (err) {
+      if (mountedRef.current) {
+        setMergeError(err instanceof Error ? err.message : "合并记录失败");
+      }
+    } finally {
+      if (mountedRef.current) setMerging(false);
+    }
+  };
+
   if (loading) {
     return <div className="h-72 rounded-xl bg-muted animate-pulse" />;
   }
@@ -361,6 +462,10 @@ export function RecordDetailPage() {
               AI 重新识别
             </Button>
           )}
+          <Button variant="outline" size="sm" onClick={() => void openMergeModal()}>
+            <GitMerge className="size-4" />
+            合并记录
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -383,6 +488,24 @@ export function RecordDetailPage() {
         </div>
       </div>
 
+      {mergeNotice && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <CheckCircle2 className="size-4 shrink-0" />
+            <span className="truncate">{mergeNotice}</span>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0 text-current hover:bg-emerald-500/20"
+            aria-label="关闭合并提示"
+            onClick={() => setMergeNotice(null)}
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
+      )}
+
       {importNotice && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
@@ -394,7 +517,7 @@ export function RecordDetailPage() {
               </span>
             </div>
             <div className="text-xs opacity-90">
-              {importNotice.mergedIntoExisting ? "已自动合并至同日同院就诊记录；" : ""}
+              {importNotice.mergedIntoExisting ? "已自动合并至关联就诊记录；" : ""}
               共提取 {importNotice.indicatorCount} 项指标
               {importNotice.abnormalCount > 0 ? `（${importNotice.abnormalCount} 项异常）` : ""}
               ，如有需要可点击右上角「编辑」或「补录指标」微调。
@@ -844,6 +967,108 @@ export function RecordDetailPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* 合并其他记录到当前记录弹窗 */}
+      <Dialog open={mergeOpen} onOpenChange={(next) => !next && !merging && setMergeOpen(false)}>
+        <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto" showCloseButton={!merging}>
+          <DialogHeader>
+            <DialogTitle>合并其他记录到当前记录</DialogTitle>
+            <DialogDescription>
+              已将同院 14 天内或 7
+              天内的记录标为「疑似关联」并置顶；合并后附件、指标与用药将全部保留。
+            </DialogDescription>
+          </DialogHeader>
+          {mergeError && (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {mergeError}
+            </div>
+          )}
+          <Input
+            placeholder="筛选标题、医院或科室…"
+            value={mergeQuery}
+            onChange={(e) => setMergeQuery(e.target.value)}
+            disabled={mergeLoading || merging}
+          />
+          {mergeLoading ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              正在加载同成员记录…
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-1">
+              {(() => {
+                const kw = mergeQuery.trim().toLowerCase();
+                const filtered = mergeCandidates.filter((cand) => {
+                  if (!kw) return true;
+                  return (
+                    (cand.title ?? "").toLowerCase().includes(kw) ||
+                    (cand.hospital ?? "").toLowerCase().includes(kw) ||
+                    (cand.department ?? "").toLowerCase().includes(kw) ||
+                    (cand.visit_date ?? "").toLowerCase().includes(kw)
+                  );
+                });
+                if (filtered.length === 0) {
+                  return (
+                    <div className="py-8 text-center text-sm text-muted-foreground">
+                      暂无可合并的其他记录
+                    </div>
+                  );
+                }
+                return filtered.map((cand) => {
+                  const checked = selectedMergeIds.includes(cand.id);
+                  const likely = isLikelyRelatedRecord(record, cand);
+                  return (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => toggleMergeCandidate(cand.id)}
+                      className={`w-full rounded-lg border p-3 text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
+                        checked ? "border-primary bg-primary/5" : "hover:bg-accent/50"
+                      }`}
+                    >
+                      <div className="mt-0.5 shrink-0 text-primary">
+                        {checked ? (
+                          <CheckSquare className="size-4" />
+                        ) : (
+                          <Square className="size-4 text-muted-foreground" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-sm truncate">
+                            {cand.title ?? RECORD_TYPE_LABELS[cand.type]}
+                          </span>
+                          {likely && <Badge variant="info">疑似关联</Badge>}
+                          <Badge variant="secondary">{RECORD_TYPE_LABELS[cand.type]}</Badge>
+                        </div>
+                        <div className="text-xs text-muted-foreground flex flex-wrap gap-x-2">
+                          {cand.visit_date && <span>{cand.visit_date}</span>}
+                          {cand.hospital && <span>· {cand.hospital}</span>}
+                          {cand.department && <span>· {cand.department}</span>}
+                          {cand.attachments.length > 0 && (
+                            <span>· {cand.attachments.length} 个附件</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={merging} onClick={() => setMergeOpen(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={merging || selectedMergeIds.length === 0}
+              onClick={() => void handleConfirmDetailMerge()}
+            >
+              {merging ? "合并中…" : `合并到当前记录（${selectedMergeIds.length} 条）`}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

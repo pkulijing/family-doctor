@@ -66,6 +66,30 @@ _GENERIC_HOSPITAL_NAMES = frozenset(
         "卫生服务中心",
     }
 )
+_AUXILIARY_DEPARTMENTS = frozenset(
+    {
+        "检验科",
+        "检验中心",
+        "医学检验科",
+        "临床检验科",
+        "放射科",
+        "影像科",
+        "医学影像科",
+        "超声科",
+        "超声医学科",
+        "b超室",
+        "彩超室",
+        "病理科",
+        "功能科",
+        "心电图室",
+        "核医学科",
+        "内镜中心",
+        "药房",
+        "收费处",
+    }
+)
+_AUXILIARY_KEYWORDS = ("检验", "放射", "影像", "超声", "病理", "心电图")
+_DEPARTMENT_SUFFIX_RE = re.compile(r"(?:特需门诊|专家门诊|普通门诊|门诊部|门诊|住院部|病房|诊室)$")
 
 _SYSTEM_PROMPT = (
     "你是专业的中文医疗单据与体检报告结构化提取助手。"
@@ -145,6 +169,42 @@ def hospitals_match(a: str | None, b: str | None) -> bool:
     if len(shorter) < 4 or shorter in _GENERIC_HOSPITAL_NAMES:
         return False
     return shorter in longer
+
+
+def normalize_department_name(raw: str | None) -> str:
+    """归一化科室名称：去空白/标点与门诊等常见后缀，占位词返回空串。"""
+    if not raw or not isinstance(raw, str):
+        return ""
+    stripped = raw.strip()
+    if not stripped or stripped.casefold() in _PLACEHOLDER_NAMES:
+        return ""
+    cleaned = _HOSPITAL_NOISE_RE.sub("", stripped).casefold()
+    if not cleaned or cleaned in _PLACEHOLDER_NAMES:
+        return ""
+    trimmed = _DEPARTMENT_SUFFIX_RE.sub("", cleaned).strip()
+    return trimmed or cleaned
+
+
+def is_auxiliary_department(raw: str | None) -> bool:
+    """判断科室是否属于检验/影像/病理/药房等辅助检查科室。"""
+    norm = normalize_department_name(raw)
+    if not norm:
+        return False
+    return norm in _AUXILIARY_DEPARTMENTS or any(kw in norm for kw in _AUXILIARY_KEYWORDS)
+
+
+def departments_match(a: str | None, b: str | None) -> bool:
+    """判断两个临床科室是否为同一科室。"""
+    na = normalize_department_name(a)
+    nb = normalize_department_name(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if is_auxiliary_department(na) or is_auxiliary_department(nb):
+        return False
+    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
+    return len(shorter) >= 3 and shorter in longer
 
 
 def normalize_patient_name(raw: str | None) -> str | None:

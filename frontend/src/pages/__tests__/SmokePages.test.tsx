@@ -950,4 +950,142 @@ describe("核心页面冒烟渲染", () => {
     const bottomNav = screen.getByRole("navigation", { name: "底部导航" });
     expect(bottomNav.querySelectorAll("a")).toHaveLength(5);
   });
+
+  it("RecordsPage 支持多选合并模式并调用 POST /api/records/merge", async () => {
+    const rec2 = {
+      ...mockRecords[0],
+      id: "r2",
+      title: "1月8日复诊病历",
+      visit_date: "2026-04-17",
+      type: "diagnosis",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url === "/api/records/merge" && init?.method === "POST") {
+        body = { ...mockRecords[0], title: "合并后就诊记录", indicators: [] };
+      } else if (url.startsWith("/api/records/r1")) {
+        body = { ...mockRecords[0], title: "合并后就诊记录", indicators: [] };
+      } else if (url.startsWith("/api/records")) {
+        body = [mockRecords[0], rec2];
+      } else if (url.startsWith("/api/members")) {
+        body = mockMembers;
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records"]}>
+          <Routes>
+            <Route path="/records" element={<RecordsPage />} />
+            <Route path="/records/:id" element={<RecordDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("2026年度体检报告")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "合并记录" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /2026年度体检报告/ }));
+    fireEvent.click(screen.getByRole("button", { name: /1月8日复诊病历/ }));
+    fireEvent.click(screen.getByRole("button", { name: /合并所选（2 条）/ }));
+
+    await waitFor(() => expect(screen.getByText("合并所选记录（2 条）")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("合并后标题（可选）"), {
+      target: { value: "合并后就诊记录" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "确认合并" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/records/merge",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            target_record_id: "r1",
+            source_record_ids: ["r2"],
+            title: "合并后就诊记录",
+          }),
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/已成功将 2 条记录合并为一条就诊记录/)).toBeInTheDocument(),
+    );
+  });
+
+  it("RecordDetailPage 合并弹窗标记疑似关联并调用 merge API", async () => {
+    const related = {
+      ...mockRecords[0],
+      id: "r2",
+      title: "协和医院复诊记录",
+      visit_date: "2026-04-17",
+      type: "diagnosis",
+    };
+    const unrelated = {
+      ...mockRecords[0],
+      id: "r3",
+      title: "半年后外院记录",
+      hospital: "华山医院",
+      visit_date: "2026-10-20",
+      type: "examination",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url === "/api/records/merge" && init?.method === "POST") {
+        body = { ...mockRecords[0], indicators: mockAbnormal };
+      } else if (url.startsWith("/api/records/r1")) {
+        body = { ...mockRecords[0], indicators: mockAbnormal };
+      } else if (url.startsWith("/api/records")) {
+        body = [mockRecords[0], related, unrelated];
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/records/r1"]}>
+          <Routes>
+            <Route path="/records/:id" element={<RecordDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("2026年度体检报告")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "合并记录" }));
+
+    await waitFor(() => expect(screen.getByText("协和医院复诊记录")).toBeInTheDocument());
+    expect(screen.getByText("疑似关联")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /协和医院复诊记录/ }));
+    fireEvent.click(screen.getByRole("button", { name: /合并到当前记录（1 条）/ }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/records/merge",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            target_record_id: "r1",
+            source_record_ids: ["r2"],
+          }),
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("已将 1 条关联记录合并到当前记录。")).toBeInTheDocument(),
+    );
+  });
 });

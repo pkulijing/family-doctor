@@ -342,3 +342,258 @@ def test_batch_worker_recovers_stuck_processing_on_startup(tmp_path: Path) -> No
         assert task_row["status"] == "completed"
         assert task_row["record_id"] is not None
         assert batch_row["status"] == "completed"
+
+
+def test_smart_auto_merge_date_windows_and_department_guard(tmp_path: Path) -> None:
+    responses: list[dict[str, Any] | Exception] = [
+        # 1. 23号检查单
+        {
+            "type": "examination",
+            "patient_name": "李靖",
+            "title": "血常规检查申请",
+            "hospital": "北京协和医院",
+            "visit_date": "2025-01-23",
+            "content": "抽血检查",
+            "indicators": [],
+        },
+        # 2. 24号报告单（同院隔 1 天 → 第一档自动合并）
+        {
+            "type": "examination",
+            "patient_name": "李靖",
+            "title": "血常规检验报告",
+            "hospital": "北京协和医院",
+            "visit_date": "2025-01-24",
+            "content": "WBC 偏高",
+            "indicators": [
+                {
+                    "name": "白细胞计数",
+                    "code": "WBC",
+                    "value_text": "10.5",
+                    "unit": "10^9/L",
+                    "ref_range": "3.5-9.5",
+                }
+            ],
+        },
+        # 3. 1月1号 呼吸内科门诊
+        {
+            "type": "diagnosis",
+            "patient_name": "李靖",
+            "title": "呼吸内科初诊",
+            "hospital": "北京协和医院",
+            "department": "呼吸内科门诊",
+            "visit_date": "2025-01-01",
+            "content": "咳嗽待查",
+            "indicators": [],
+        },
+        # 4. 1月8号 呼吸内科复诊（同院同科室隔 7 天 → 第二档自动合并）
+        {
+            "type": "diagnosis",
+            "patient_name": "李靖",
+            "title": "呼吸内科复诊",
+            "hospital": "北京协和医院",
+            "department": "呼吸内科",
+            "visit_date": "2025-01-08",
+            "content": "症状好转",
+            "indicators": [],
+        },
+        # 5. 1月5号 影像科 CT 报告（同院辅助科室隔 4 天 → 自动合并，临床科室保留呼吸内科）
+        {
+            "type": "examination",
+            "patient_name": "李靖",
+            "title": "胸部 CT 报告",
+            "hospital": "北京协和医院",
+            "department": "医学影像科",
+            "visit_date": "2025-01-05",
+            "content": "双肺未见明显渗出",
+            "indicators": [],
+        },
+        # 6. 2月1号 皮肤科
+        {
+            "type": "diagnosis",
+            "patient_name": "李靖",
+            "title": "皮肤科门诊",
+            "hospital": "北京协和医院",
+            "department": "皮肤科",
+            "visit_date": "2025-02-01",
+            "content": "湿疹",
+            "indicators": [],
+        },
+        # 7. 2月8号 口腔科（同院不同临床科室隔 7 天 → 不合并）
+        {
+            "type": "diagnosis",
+            "patient_name": "李靖",
+            "title": "口腔科门诊",
+            "hospital": "北京协和医院",
+            "department": "口腔科",
+            "visit_date": "2025-02-08",
+            "content": "洗牙",
+            "indicators": [],
+        },
+    ]
+
+    cfg = AppConfig(
+        data_dir=tmp_path / "window-data",
+        ai_base_url="https://fake.ai/v1",
+        ai_api_key="sk-secret",
+        ai_model="fake-vision",
+    )
+    app = create_app(cfg, ai_client_factory=lambda **_: _RoutedAIClient(responses))
+
+    with TestClient(app) as client:
+        lijing = client.post("/api/members", json={"name": "李靖"}).json()
+        app.state.batch_worker._max_concurrency = 1
+        app.state.batch_worker._semaphore = asyncio.Semaphore(1)
+
+        batch = client.post("/api/ai/batches", json={"merge_same_visit": True}).json()
+        batch_id = batch["id"]
+        files = [("files", (f"doc-{i}.png", _PNG_BYTES, "image/png")) for i in range(1, 8)]
+        assert client.post(f"/api/ai/batches/{batch_id}/files", files=files).status_code == 200
+        _wait_batch_done(client, batch_id)
+
+        records = client.get(f"/api/members/{lijing['id']}/records").json()
+        # 应为 4 条：1/1(+1/5+1/8)、1/23(+1/24)、2/1、2/8
+        assert len(records) == 4
+        by_date = {r["visit_date"]: r for r in records}
+        assert set(by_date.keys()) == {"2025-01-01", "2025-01-23", "2025-02-01", "2025-02-08"}
+
+        r_jan23 = by_date["2025-01-23"]
+        assert len(r_jan23["attachments"]) == 2
+        assert "2025-01-24" in (r_jan23["content"] or "")
+
+        r_jan01 = by_date["2025-01-01"]
+        assert len(r_jan01["attachments"]) == 3
+        assert r_jan01["department"] == "呼吸内科门诊"
+        assert "2025-01-08" in (r_jan01["content"] or "")
+        assert "2025-01-05" in (r_jan01["content"] or "")
+
+        assert len(by_date["2025-02-01"]["attachments"]) == 1
+        assert len(by_date["2025-02-08"]["attachments"]) == 1
+
+
+def test_manual_merge_records_migrates_all_relations_and_guards_member(tmp_path: Path) -> None:
+    cfg = AppConfig(data_dir=tmp_path / "manual-merge")
+    with TestClient(create_app(cfg)) as client:
+        m1 = client.post("/api/members", json={"name": "李靖"}).json()
+        m2 = client.post("/api/members", json={"name": "王芳"}).json()
+
+        r1 = client.post(
+            "/api/records",
+            data={
+                "member_id": m1["id"],
+                "type": "diagnosis",
+                "title": "初诊病历",
+                "hospital": "协和医院",
+                "visit_date": "2025-01-01",
+                "content": "初诊主诉：头晕",
+                "indicators_json": json.dumps(
+                    [
+                        {
+                            "name": "空腹血糖",
+                            "value_text": "5.4",
+                            "unit": "mmol/L",
+                            "ref_range": "3.9-6.1",
+                        }
+                    ]
+                ),
+            },
+            files=[("files", ("r1.png", _PNG_BYTES, "image/png"))],
+        ).json()
+        r2 = client.post(
+            "/api/records",
+            data={
+                "member_id": m1["id"],
+                "type": "examination",
+                "title": "外院化验单",
+                "hospital": "华山医院",
+                "visit_date": "2025-01-18",
+                "content": "外院复查结果",
+                "indicators_json": json.dumps(
+                    [
+                        # 重复指标，应去重
+                        {
+                            "name": "空腹血糖",
+                            "value_text": "5.4",
+                            "unit": "mmol/L",
+                            "ref_range": "3.9-6.1",
+                        },
+                        # 新指标，应迁移
+                        {
+                            "name": "总胆固醇",
+                            "value_text": "5.8",
+                            "unit": "mmol/L",
+                            "ref_range": "<5.2",
+                        },
+                    ]
+                ),
+            },
+            files=[("files", ("r2.png", _PNG_BYTES, "image/png"))],
+        ).json()
+        r_other = client.post(
+            "/api/records",
+            data={
+                "member_id": m2["id"],
+                "type": "diagnosis",
+                "title": "王芳记录",
+                "visit_date": "2025-01-02",
+            },
+        ).json()
+
+        # 给 r2 关联用药记录与 import_tasks 记录
+        med = client.post(
+            "/api/medications",
+            json={"member_id": m1["id"], "record_id": r2["id"], "name": "阿司匹林"},
+        ).json()
+        db = client.app.state.db
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO import_batches (id, status, merge_same_visit, total_count) VALUES ('mb1', 'completed', 1, 1)"
+            )
+            conn.execute(
+                """
+                INSERT INTO import_tasks (id, batch_id, original_name, attachment_json, status, record_id)
+                VALUES ('mt1', 'mb1', 'r2.png', '{}', 'completed', ?)
+                """,
+                (r2["id"],),
+            )
+            conn.commit()
+
+        # 跨成员合并应被 400 拒绝
+        cross_res = client.post(
+            "/api/records/merge",
+            json={"target_record_id": r1["id"], "source_record_ids": [r_other["id"]]},
+        )
+        assert cross_res.status_code == 400
+
+        # 同成员合并成功
+        r1_file = r1["attachments"][0]["filename"]
+        r2_file = r2["attachments"][0]["filename"]
+        uploads_dir = cfg.data_dir / "uploads"
+        merge_res = client.post(
+            "/api/records/merge",
+            json={
+                "target_record_id": r1["id"],
+                "source_record_ids": [r2["id"]],
+                "title": "1月完整就诊档案",
+            },
+        )
+        assert merge_res.status_code == 200
+        merged = merge_res.json()
+        assert merged["id"] == r1["id"]
+        assert merged["title"] == "1月完整就诊档案"
+        assert len(merged["attachments"]) == 2
+        assert len(merged["indicators"]) == 2
+        assert "2025-01-18" in (merged["content"] or "")
+        # 两份物理文件均完整保留
+        assert (uploads_dir / r1_file).is_file()
+        assert (uploads_dir / r2_file).is_file()
+        # 源记录已被删除
+        assert client.get(f"/api/records/{r2['id']}").status_code == 404
+        # 用药与 import_tasks 均已重指向 r1
+        med_after = client.get(f"/api/members/{m1['id']}/medications").json()
+        assert [m["record_id"] for m in med_after if m["id"] == med["id"]] == [r1["id"]]
+        with db.connect() as conn:
+            t_row = conn.execute(
+                "SELECT record_id, merged_into_existing FROM import_tasks WHERE id='mt1'"
+            ).fetchone()
+            assert t_row["record_id"] == r1["id"]
+            assert t_row["merged_into_existing"] == 1

@@ -483,7 +483,7 @@ export function BatchImportPage() {
                 disabled={uploading}
               />
               <Label htmlFor="batch-merge-same-visit" className="text-sm">
-                同人 + 同日 + 同医院自动合并为一次就诊记录（跨病历/处方/检查/发票）
+                智能合并同次就诊（同院 ±2 天自动合并，同院同科室/检查报告 ±7 天自动合并）
               </Label>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -590,7 +590,7 @@ export function BatchImportPage() {
                     <Badge variant="success">队列已完成</Badge>
                   )}
                   {activeBatch.merge_same_visit && (
-                    <Badge variant="outline">同日同院自动合并</Badge>
+                    <Badge variant="outline">智能合并同次就诊</Badge>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-1.5">

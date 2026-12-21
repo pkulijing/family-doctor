@@ -136,6 +136,15 @@ export const recordsApi = {
       body: formData,
       timeoutMs: 120000,
     }),
+  merge: (payload: {
+    target_record_id: string;
+    source_record_ids: string[];
+    title?: string | null;
+  }) =>
+    request<MedicalRecordDetail>("/records/merge", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   delete: (id: string) =>
     request<{ deleted: boolean }>(`/records/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

@@ -14,9 +14,12 @@ from family_doctor.services.ai_parser import (
     AIRuntimeConfig,
     ParseInputFile,
     check_connection,
+    departments_match,
     extract_json_object,
     hospitals_match,
+    is_auxiliary_department,
     match_member_by_name,
+    normalize_department_name,
     normalize_patient_gender,
     normalize_patient_name,
     normalize_visit_date,
@@ -287,3 +290,16 @@ def test_normalize_visit_date_and_hospitals_match() -> None:
     assert hospitals_match("北京协和医院", "北京天坛医院") is False
     assert hospitals_match("人民医院", "北京市人民医院") is False
     assert hospitals_match("未知", "北京协和医院") is False
+
+
+def test_department_normalization_and_matching() -> None:
+    assert normalize_department_name("呼吸内科门诊") == "呼吸内科"
+    assert normalize_department_name("皮肤科（专家门诊）") == "皮肤科"
+    assert is_auxiliary_department("医学影像科") is True
+    assert is_auxiliary_department("检验中心") is True
+    assert is_auxiliary_department("呼吸内科") is False
+
+    assert departments_match("呼吸内科门诊", "呼吸内科") is True
+    assert departments_match("呼吸内科", "呼吸内科住院部") is True
+    assert departments_match("皮肤科", "口腔科") is False
+    assert departments_match("检验科", "医学检验科") is False

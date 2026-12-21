@@ -21,7 +21,14 @@ from family_doctor.routers.deps import (
     load_json_list,
     serialize_record,
 )
-from family_doctor.schemas import DeleteOut, IndicatorInput, RecordDetailOut, RecordOut
+from family_doctor.schemas import (
+    DeleteOut,
+    IndicatorInput,
+    RecordDetailOut,
+    RecordMergeRequest,
+    RecordOut,
+)
+from family_doctor.services.batch_importer import merge_records_in_tx
 from family_doctor.services.file_storage import FileValidationError, StoredAttachment
 from family_doctor.services.indicator_normalizer import normalize_indicator_name
 
@@ -141,6 +148,21 @@ def list_records(
     with db.connect() as conn:
         rows = conn.execute(sql, params).fetchall()
         return [serialize_record(row) for row in rows]
+
+
+@router.post("/merge", response_model=RecordDetailOut)
+def merge_records(payload: RecordMergeRequest, request: Request) -> dict[str, Any]:
+    db = get_db(request)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        detail = merge_records_in_tx(
+            conn,
+            target_record_id=payload.target_record_id,
+            source_record_ids=payload.source_record_ids,
+            title_override=payload.title,
+        )
+        conn.commit()
+        return detail
 
 
 @router.get("/{record_id}", response_model=RecordDetailOut)

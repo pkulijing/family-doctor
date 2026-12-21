@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import uuid
@@ -25,7 +26,9 @@ from family_doctor.services.ai_parser import (
     AIParseError,
     ParseInputFile,
     _redact_secret,
+    departments_match,
     hospitals_match,
+    is_auxiliary_department,
     match_member_by_name,
     normalize_patient_gender,
     normalize_patient_name,
@@ -53,6 +56,8 @@ _TYPE_TAGS: dict[str, str] = {
     "symptom": "症状",
 }
 _INVOICE_KEYWORDS = ("发票", "票据", "收据", "收费凭证", "门诊收费")
+_AUTO_MERGE_ANY_DAYS = 2
+_AUTO_MERGE_RELATED_DAYS = 7
 
 
 def _clean_str(val: Any) -> str | None:
@@ -115,6 +120,181 @@ def _load_json_dict(raw: str | None) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _parse_iso_date(raw: str | None) -> dt.date | None:
+    normalized = normalize_visit_date(raw)
+    if not normalized:
+        return None
+    try:
+        return dt.date.fromisoformat(normalized)
+    except ValueError:
+        return None
+
+
+def _pick_merged_department(existing_dept: str | None, incoming_dept: str | None) -> str | None:
+    old_dept = _clean_str(existing_dept)
+    new_dept = _clean_str(incoming_dept)
+    if not new_dept:
+        return old_dept
+    if not old_dept:
+        return new_dept
+    if is_auxiliary_department(old_dept) and not is_auxiliary_department(new_dept):
+        return new_dept
+    return old_dept
+
+
+def _merge_attachments_unique(
+    existing: list[Any], incoming: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_files: set[str] = set()
+    for raw in [*existing, *incoming]:
+        if not isinstance(raw, dict):
+            continue
+        att_id = _clean_str(raw.get("id"))
+        filename = _clean_str(raw.get("filename"))
+        if (att_id and att_id in seen_ids) or (filename and filename in seen_files):
+            continue
+        if att_id:
+            seen_ids.add(att_id)
+        if filename:
+            seen_files.add(filename)
+        merged.append(raw)
+    return merged
+
+
+def _find_auto_merge_target(
+    conn: Any,
+    *,
+    member_id: str,
+    incoming_date: str,
+    incoming_hospital: str,
+    incoming_department: str | None,
+    doc_type: str,
+    incoming_title: str | None,
+    incoming_content: str | None,
+) -> Any | None:
+    in_date = _parse_iso_date(incoming_date)
+    if in_date is None:
+        return None
+    min_date = (in_date - dt.timedelta(days=_AUTO_MERGE_RELATED_DAYS)).isoformat()
+    max_date = (in_date + dt.timedelta(days=_AUTO_MERGE_RELATED_DAYS)).isoformat()
+    candidates = conn.execute(
+        """
+        SELECT * FROM medical_records
+        WHERE member_id = ? AND visit_date BETWEEN ? AND ?
+        ORDER BY created_at ASC
+        """,
+        (member_id, min_date, max_date),
+    ).fetchall()
+
+    in_is_aux_doc = doc_type == "examination" or _looks_like_invoice(
+        incoming_title, incoming_content
+    )
+    in_dept_is_aux_or_empty = not _clean_str(incoming_department) or is_auxiliary_department(
+        incoming_department
+    )
+
+    scored: list[tuple[tuple[int, int, str, str], Any]] = []
+    for row in candidates:
+        if not hospitals_match(row["hospital"], incoming_hospital):
+            continue
+        cand_date = _parse_iso_date(_clean_str(row["visit_date"]))
+        if cand_date is None:
+            continue
+        delta = abs((in_date - cand_date).days)
+        cand_type = str(row["type"])
+        cand_dept = _clean_str(row["department"])
+        dept_matched = departments_match(cand_dept, incoming_department)
+
+        if delta <= _AUTO_MERGE_ANY_DAYS:
+            allow = True
+        elif delta <= _AUTO_MERGE_RELATED_DAYS:
+            if cand_type == "report" and doc_type == "report":
+                allow = False
+            elif dept_matched:
+                allow = True
+            else:
+                cand_is_aux_doc = cand_type == "examination" or _looks_like_invoice(
+                    _clean_str(row["title"]), _clean_str(row["content"])
+                )
+                cand_dept_is_aux_or_empty = not cand_dept or is_auxiliary_department(cand_dept)
+                allow = (in_is_aux_doc and in_dept_is_aux_or_empty) or (
+                    cand_is_aux_doc and cand_dept_is_aux_or_empty
+                )
+        else:
+            allow = False
+
+        if allow:
+            sort_key = (delta, 0 if dept_matched else 1, str(row["created_at"]), str(row["id"]))
+            scored.append((sort_key, row))
+
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0])
+    return scored[0][1]
+
+
+def _merge_indicators_into_record(
+    conn: Any,
+    *,
+    target_record_id: str,
+    member_id: str,
+    default_measured_at: str | None,
+    incoming_indicators: list[Any],
+) -> None:
+    if not incoming_indicators:
+        return
+    existing_ind_rows = conn.execute(
+        "SELECT canonical_name, value_text, unit FROM checkup_indicators WHERE record_id = ?",
+        (target_record_id,),
+    ).fetchall()
+    seen_keys = {
+        (
+            str(r["canonical_name"]).strip().lower(),
+            str(r["value_text"]).strip().lower(),
+            str(r["unit"] or "").strip().lower(),
+        )
+        for r in existing_ind_rows
+    }
+    new_items: list[dict[str, Any]] = []
+    for raw_ind in incoming_indicators:
+        if not isinstance(raw_ind, dict) or not _clean_str(raw_ind.get("name")):
+            continue
+        prepared = prepare_indicator_fields(
+            name=str(raw_ind.get("name") or ""),
+            value_text=str(raw_ind.get("value_text") or ""),
+            canonical_name_override=_clean_str(raw_ind.get("canonical_name")),
+            code=_clean_str(raw_ind.get("code")),
+            category=_clean_str(raw_ind.get("category")),
+            value_num=raw_ind.get("value_num"),
+            unit=_clean_str(raw_ind.get("unit")),
+            ref_low=raw_ind.get("ref_low"),
+            ref_high=raw_ind.get("ref_high"),
+            ref_range=_clean_str(raw_ind.get("ref_range")),
+            status=_clean_str(raw_ind.get("status")),
+            measured_at=_clean_str(raw_ind.get("measured_at")) or default_measured_at,
+            notes=_clean_str(raw_ind.get("notes")),
+        )
+        dedupe_key = (
+            prepared["canonical_name"].lower(),
+            prepared["value_text"].lower(),
+            (prepared["unit"] or "").lower(),
+        )
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+        new_items.append(raw_ind)
+    if new_items:
+        insert_indicators(
+            conn,
+            record_id=target_record_id,
+            member_id=member_id,
+            default_measured_at=default_measured_at,
+            items=new_items,
+        )
+
+
 def persist_parsed_record(
     conn: Any,
     *,
@@ -149,18 +329,16 @@ def persist_parsed_record(
 
     existing_row = None
     if merge_same_visit and incoming_date and incoming_hospital:
-        candidates = conn.execute(
-            """
-            SELECT * FROM medical_records
-            WHERE member_id = ? AND visit_date = ?
-            ORDER BY created_at ASC, rowid ASC
-            """,
-            (member_id, incoming_date),
-        ).fetchall()
-        for row in candidates:
-            if hospitals_match(row["hospital"], incoming_hospital):
-                existing_row = row
-                break
+        existing_row = _find_auto_merge_target(
+            conn,
+            member_id=member_id,
+            incoming_date=incoming_date,
+            incoming_hospital=incoming_hospital,
+            incoming_department=incoming_department,
+            doc_type=doc_type,
+            incoming_title=incoming_title,
+            incoming_content=incoming_content,
+        )
 
     if existing_row is not None:
         record_id = str(existing_row["id"])
@@ -180,18 +358,29 @@ def persist_parsed_record(
         else:
             final_title = old_title
 
-        final_department = _clean_str(existing_row["department"]) or incoming_department
+        old_date = normalize_visit_date(_clean_str(existing_row["visit_date"]))
+        if old_date and incoming_date:
+            final_visit_date = min(old_date, incoming_date)
+        else:
+            final_visit_date = old_date or incoming_date
+
+        label = (
+            f"{incoming_date} {doc_tag}"
+            if (old_date and incoming_date and incoming_date != old_date)
+            else doc_tag
+        )
+        final_department = _pick_merged_department(existing_row["department"], incoming_department)
         final_doctor = _clean_str(existing_row["doctor"]) or incoming_doctor
         final_summary = _merge_text_block(
             existing_row["ai_summary"],
             incoming_summary,
-            label=doc_tag,
+            label=label,
             multiline=False,
         )
         final_content = _merge_text_block(
             existing_row["content"],
             incoming_content,
-            label=doc_tag,
+            label=label,
             multiline=True,
         )
         old_ocr = _clean_str(existing_row["ocr_raw"])
@@ -201,7 +390,7 @@ def persist_parsed_record(
             final_ocr = old_ocr or incoming_ocr
 
         old_attachments = load_json_list(existing_row["attachments"])
-        merged_attachments = [*old_attachments, *attachments]
+        merged_attachments = _merge_attachments_unique(old_attachments, attachments)
         old_tags = load_json_list(existing_row["tags"])
         # 旧记录可能尚未带上文档类型标签，合并时补齐两侧标签便于筛选识别
         old_tag = _doc_label(old_type, old_title, _clean_str(existing_row["content"]))
@@ -210,7 +399,7 @@ def persist_parsed_record(
         conn.execute(
             """
             UPDATE medical_records
-            SET type = ?, title = ?, department = ?, doctor = ?,
+            SET type = ?, title = ?, visit_date = ?, department = ?, doctor = ?,
                 content = ?, ai_summary = ?, ocr_raw = ?,
                 attachments = ?, tags = ?, updated_at = datetime('now', 'localtime')
             WHERE id = ?
@@ -218,6 +407,7 @@ def persist_parsed_record(
             (
                 final_type,
                 final_title,
+                final_visit_date,
                 final_department,
                 final_doctor,
                 final_content,
@@ -229,55 +419,13 @@ def persist_parsed_record(
             ),
         )
 
-        if incoming_indicators:
-            existing_ind_rows = conn.execute(
-                "SELECT canonical_name, value_text, unit FROM checkup_indicators WHERE record_id = ?",
-                (record_id,),
-            ).fetchall()
-            seen_keys = {
-                (
-                    str(r["canonical_name"]).strip().lower(),
-                    str(r["value_text"]).strip().lower(),
-                    str(r["unit"] or "").strip().lower(),
-                )
-                for r in existing_ind_rows
-            }
-            new_items: list[dict[str, Any]] = []
-            for raw_ind in incoming_indicators:
-                if not isinstance(raw_ind, dict) or not _clean_str(raw_ind.get("name")):
-                    continue
-                prepared = prepare_indicator_fields(
-                    name=str(raw_ind.get("name") or ""),
-                    value_text=str(raw_ind.get("value_text") or ""),
-                    canonical_name_override=_clean_str(raw_ind.get("canonical_name")),
-                    code=_clean_str(raw_ind.get("code")),
-                    category=_clean_str(raw_ind.get("category")),
-                    value_num=raw_ind.get("value_num"),
-                    unit=_clean_str(raw_ind.get("unit")),
-                    ref_low=raw_ind.get("ref_low"),
-                    ref_high=raw_ind.get("ref_high"),
-                    ref_range=_clean_str(raw_ind.get("ref_range")),
-                    status=_clean_str(raw_ind.get("status")),
-                    measured_at=_clean_str(raw_ind.get("measured_at")) or incoming_date,
-                    notes=_clean_str(raw_ind.get("notes")),
-                )
-                dedupe_key = (
-                    prepared["canonical_name"].lower(),
-                    prepared["value_text"].lower(),
-                    (prepared["unit"] or "").lower(),
-                )
-                if dedupe_key in seen_keys:
-                    continue
-                seen_keys.add(dedupe_key)
-                new_items.append(raw_ind)
-            if new_items:
-                insert_indicators(
-                    conn,
-                    record_id=record_id,
-                    member_id=member_id,
-                    default_measured_at=incoming_date,
-                    items=new_items,
-                )
+        _merge_indicators_into_record(
+            conn,
+            target_record_id=record_id,
+            member_id=member_id,
+            default_measured_at=incoming_date or final_visit_date,
+            incoming_indicators=incoming_indicators,
+        )
 
         return fetch_record_detail(conn, record_id), True
 
@@ -314,6 +462,200 @@ def persist_parsed_record(
             items=incoming_indicators,
         )
     return fetch_record_detail(conn, record_id), False
+
+
+def merge_records_in_tx(
+    conn: Any,
+    *,
+    target_record_id: str,
+    source_record_ids: list[str],
+    title_override: str | None = None,
+) -> dict[str, Any]:
+    """在 BEGIN IMMEDIATE 事务内手动合并多条同成员记录到目标记录，保留全部物理附件。"""
+    target_row = conn.execute(
+        "SELECT * FROM medical_records WHERE id = ?",
+        (target_record_id,),
+    ).fetchone()
+    if target_row is None:
+        raise HTTPException(status_code=404, detail="目标医疗记录不存在")
+
+    deduped_source_ids: list[str] = []
+    seen_source: set[str] = set()
+    for sid in source_record_ids:
+        clean_id = sid.strip()
+        if not clean_id or clean_id == target_record_id or clean_id in seen_source:
+            continue
+        seen_source.add(clean_id)
+        deduped_source_ids.append(clean_id)
+
+    if not deduped_source_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一条要合并的源记录")
+
+    placeholders = ",".join("?" for _ in deduped_source_ids)
+    source_rows = conn.execute(
+        f"SELECT * FROM medical_records WHERE id IN ({placeholders})",
+        deduped_source_ids,
+    ).fetchall()
+    if len(source_rows) != len(deduped_source_ids):
+        raise HTTPException(status_code=404, detail="部分待合并的源记录不存在")
+
+    member_id = str(target_row["member_id"])
+    for row in source_rows:
+        if str(row["member_id"]) != member_id:
+            raise HTTPException(status_code=400, detail="只能合并同一位家庭成员的记录")
+
+    ordered_sources = sorted(
+        source_rows,
+        key=lambda r: (
+            normalize_visit_date(_clean_str(r["visit_date"])) or "9999-99-99",
+            str(r["created_at"]),
+            str(r["id"]),
+        ),
+    )
+
+    final_type = str(target_row["type"])
+    final_title = _clean_str(target_row["title"])
+    final_visit_date = normalize_visit_date(_clean_str(target_row["visit_date"]))
+    final_hospital = _clean_str(target_row["hospital"])
+    final_department = _clean_str(target_row["department"])
+    final_doctor = _clean_str(target_row["doctor"])
+    final_summary = _clean_str(target_row["ai_summary"])
+    final_content = _clean_str(target_row["content"])
+    final_ocr = _clean_str(target_row["ocr_raw"])
+    merged_attachments = _merge_attachments_unique(load_json_list(target_row["attachments"]), [])
+    target_tag = _doc_label(final_type, final_title, final_content)
+    merged_tags = _merge_unique_tags(load_json_list(target_row["tags"]), [target_tag])
+
+    existing_ind_rows = conn.execute(
+        "SELECT canonical_name, value_text, unit FROM checkup_indicators WHERE record_id = ?",
+        (target_record_id,),
+    ).fetchall()
+    seen_ind_keys = {
+        (
+            str(r["canonical_name"]).strip().lower(),
+            str(r["value_text"]).strip().lower(),
+            str(r["unit"] or "").strip().lower(),
+        )
+        for r in existing_ind_rows
+    }
+
+    for src in ordered_sources:
+        src_id = str(src["id"])
+        src_type = str(src["type"])
+        src_title = _clean_str(src["title"])
+        src_date = normalize_visit_date(_clean_str(src["visit_date"]))
+        src_content = _clean_str(src["content"])
+        src_tag = _doc_label(src_type, src_title, src_content)
+        old_priority = _TYPE_PRIORITY.get(final_type, 0)
+        new_priority = _TYPE_PRIORITY.get(src_type, 0)
+
+        if new_priority > old_priority:
+            final_type = src_type
+        if not final_title or (
+            _looks_like_invoice(final_title)
+            and not _looks_like_invoice(src_title)
+            and new_priority >= old_priority
+            and src_title
+        ):
+            final_title = src_title
+
+        label = (
+            f"{src_date} {src_tag}"
+            if (final_visit_date and src_date and src_date != final_visit_date)
+            else src_tag
+        )
+        if final_visit_date and src_date:
+            final_visit_date = min(final_visit_date, src_date)
+        else:
+            final_visit_date = final_visit_date or src_date
+
+        final_hospital = final_hospital or _clean_str(src["hospital"])
+        final_department = _pick_merged_department(final_department, src["department"])
+        final_doctor = final_doctor or _clean_str(src["doctor"])
+        final_summary = _merge_text_block(
+            final_summary,
+            src["ai_summary"],
+            label=label,
+            multiline=False,
+        )
+        final_content = _merge_text_block(
+            final_content,
+            src_content,
+            label=label,
+            multiline=True,
+        )
+        src_ocr = _clean_str(src["ocr_raw"])
+        if final_ocr and src_ocr:
+            final_ocr = f"{final_ocr}\n\n---\n\n{src_ocr}"
+        else:
+            final_ocr = final_ocr or src_ocr
+
+        merged_attachments = _merge_attachments_unique(
+            merged_attachments, load_json_list(src["attachments"])
+        )
+        merged_tags = _merge_unique_tags(merged_tags, [*load_json_list(src["tags"]), src_tag])
+
+        # 迁移不重复指标到目标记录，重复项由随后删除源记录级联清理
+        src_inds = conn.execute(
+            "SELECT id, canonical_name, value_text, unit FROM checkup_indicators WHERE record_id = ?",
+            (src_id,),
+        ).fetchall()
+        for ind in src_inds:
+            dedupe_key = (
+                str(ind["canonical_name"]).strip().lower(),
+                str(ind["value_text"]).strip().lower(),
+                str(ind["unit"] or "").strip().lower(),
+            )
+            if dedupe_key in seen_ind_keys:
+                continue
+            seen_ind_keys.add(dedupe_key)
+            conn.execute(
+                "UPDATE checkup_indicators SET record_id = ?, member_id = ? WHERE id = ?",
+                (target_record_id, member_id, str(ind["id"])),
+            )
+
+        conn.execute(
+            "UPDATE medications SET record_id = ?, member_id = ? WHERE record_id = ?",
+            (target_record_id, member_id, src_id),
+        )
+        conn.execute(
+            "UPDATE import_tasks SET record_id = ?, merged_into_existing = 1 WHERE record_id = ?",
+            (target_record_id, src_id),
+        )
+
+    cleaned_override = _clean_str(title_override)
+    if cleaned_override:
+        final_title = cleaned_override
+
+    conn.execute(
+        """
+        UPDATE medical_records
+        SET type = ?, title = ?, visit_date = ?, hospital = ?, department = ?, doctor = ?,
+            content = ?, ai_summary = ?, ocr_raw = ?,
+            attachments = ?, tags = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+        """,
+        (
+            final_type,
+            final_title,
+            final_visit_date,
+            final_hospital,
+            final_department,
+            final_doctor,
+            final_content,
+            final_summary,
+            final_ocr,
+            json.dumps(merged_attachments, ensure_ascii=False),
+            json.dumps(merged_tags, ensure_ascii=False),
+            target_record_id,
+        ),
+    )
+    # 仅删除源记录行，物理附件文件已迁入目标记录 attachments，绝不可调用 cleanup_attachments
+    conn.execute(
+        f"DELETE FROM medical_records WHERE id IN ({placeholders})",
+        deduped_source_ids,
+    )
+    return fetch_record_detail(conn, target_record_id)
 
 
 def recompute_batch_status(conn: Any, batch_id: str) -> str:
