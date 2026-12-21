@@ -34,6 +34,7 @@ uv run uvicorn family_doctor.main:app --reload --host 0.0.0.0 --port 8080
 
 # 后端门禁
 uv run ruff check .
+uv run ruff format --check .
 uv run pytest
 
 # 前端开发（代理 /api 与 /uploads 到 http://127.0.0.1:8080）
