@@ -1,0 +1,181 @@
+"""SQLite 数据库管理：WAL 模式、自动建表迁移与热备份。"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+_MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (
+        1,
+        """
+        CREATE TABLE IF NOT EXISTS members (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            relation TEXT,
+            gender TEXT CHECK (gender IN ('male', 'female')),
+            birthday TEXT,
+            blood_type TEXT,
+            allergies TEXT,
+            chronic_diseases TEXT,
+            avatar TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS medical_records (
+            id TEXT PRIMARY KEY,
+            member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+            type TEXT NOT NULL CHECK (type IN ('prescription', 'examination', 'diagnosis', 'report', 'symptom')),
+            title TEXT,
+            hospital TEXT,
+            department TEXT,
+            doctor TEXT,
+            visit_date TEXT,
+            content TEXT,
+            ai_summary TEXT,
+            ocr_raw TEXT,
+            attachments TEXT NOT NULL DEFAULT '[]',
+            tags TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS checkup_indicators (
+            id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL REFERENCES medical_records(id) ON DELETE CASCADE,
+            member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+            category TEXT NOT NULL DEFAULT '其他',
+            name TEXT NOT NULL,
+            canonical_name TEXT NOT NULL,
+            code TEXT,
+            value_num REAL,
+            value_text TEXT NOT NULL,
+            unit TEXT,
+            ref_low REAL,
+            ref_high REAL,
+            ref_range TEXT,
+            status TEXT NOT NULL DEFAULT 'normal' CHECK (status IN ('normal', 'high', 'low', 'abnormal')),
+            measured_at TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS symptom_logs (
+            id TEXT PRIMARY KEY,
+            member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+            symptom TEXT NOT NULL,
+            severity INTEGER CHECK (severity BETWEEN 1 AND 10),
+            body_parts TEXT NOT NULL DEFAULT '[]',
+            description TEXT,
+            triggers TEXT,
+            relief_methods TEXT,
+            logged_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS medications (
+            id TEXT PRIMARY KEY,
+            member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+            record_id TEXT REFERENCES medical_records(id) ON DELETE SET NULL,
+            name TEXT NOT NULL,
+            dosage TEXT,
+            frequency TEXT,
+            start_date TEXT,
+            end_date TEXT,
+            notes TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_records_member_date
+            ON medical_records(member_id, visit_date DESC, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_records_type
+            ON medical_records(type);
+        CREATE INDEX IF NOT EXISTS idx_indicators_member_canonical
+            ON checkup_indicators(member_id, canonical_name, measured_at);
+        CREATE INDEX IF NOT EXISTS idx_indicators_record
+            ON checkup_indicators(record_id);
+        CREATE INDEX IF NOT EXISTS idx_indicators_member_status
+            ON checkup_indicators(member_id, status);
+        CREATE INDEX IF NOT EXISTS idx_symptoms_member_logged
+            ON symptom_logs(member_id, logged_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_medications_member_active
+            ON medications(member_id, is_active DESC, start_date DESC);
+        """,
+    ),
+)
+
+
+class Database:
+    """封装 SQLite 连接配置、自动迁移与一致性热备份。"""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 30000")
+            yield conn
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def initialize(self) -> None:
+        """幂等执行数据库 schema 迁移（使用 BEGIN IMMEDIATE 避免并发冷启动冲突）。"""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                )
+                """
+            )
+            applied = {
+                int(row["version"])
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            for version, sql in _MIGRATIONS:
+                if version in applied:
+                    continue
+                for statement in sql.split(";"):
+                    stmt = statement.strip()
+                    if stmt:
+                        conn.execute(stmt)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?)",
+                    (version,),
+                )
+            conn.commit()
+
+    def backup_to(self, target_path: Path) -> None:
+        """通过 SQLite VACUUM INTO 生成一致性热备份文件。"""
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        if target_path.exists():
+            target_path.unlink()
+        with self.connect() as conn:
+            conn.execute("VACUUM INTO ?", (str(target_path),))
+
+    def ping(self) -> bool:
+        with self.connect() as conn:
+            row = conn.execute("SELECT 1").fetchone()
+            return row is not None and row[0] == 1
