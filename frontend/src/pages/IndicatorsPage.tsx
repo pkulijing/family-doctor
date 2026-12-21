@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { Loader2, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -6,6 +6,7 @@ import { membersApi } from "@/api/client";
 import { IndicatorTrendChart } from "@/components/IndicatorTrendChart";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -29,7 +30,9 @@ export function IndicatorsPage() {
   const [selectedName, setSelectedName] = useState(initialNameParam.current);
   const [summary, setSummary] = useState<MemberIndicatorsSummary | null>(null);
   const [trend, setTrend] = useState<IndicatorTrend | null>(null);
+  const [trendLoading, setTrendLoading] = useState(false);
   const [trendError, setTrendError] = useState<string | null>(null);
+  const [trendDialogOpen, setTrendDialogOpen] = useState(false);
   const [onlyAbnormal, setOnlyAbnormal] = useState(searchParams.get("only_abnormal") === "1");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -95,10 +98,13 @@ export function IndicatorsPage() {
     if (!memberId || !selectedName) {
       setTrend(null);
       setTrendError(null);
+      setTrendLoading(false);
       return;
     }
     let active = true;
+    setTrend(null);
     setTrendError(null);
+    setTrendLoading(true);
     membersApi
       .getIndicatorTrend(memberId, selectedName)
       .then((data) => {
@@ -108,6 +114,9 @@ export function IndicatorsPage() {
         if (!active) return;
         setTrend(null);
         setTrendError(err instanceof Error ? err.message : "加载指标趋势失败");
+      })
+      .finally(() => {
+        if (active) setTrendLoading(false);
       });
     return () => {
       active = false;
@@ -116,7 +125,104 @@ export function IndicatorsPage() {
 
   const handleSelectIndicator = (name: string) => {
     setSelectedName(name);
-    setSearchParams({ member_id: memberId, name }, { replace: true });
+    const nextParams: Record<string, string> = { member_id: memberId, name };
+    if (onlyAbnormal) {
+      nextParams.only_abnormal = "1";
+    }
+    setSearchParams(nextParams, { replace: true });
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 1023px)").matches
+    ) {
+      setTrendDialogOpen(true);
+    }
+  };
+
+  const renderTrendBody = () => {
+    if (trendLoading) {
+      return (
+        <div className="py-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          正在加载指标趋势…
+        </div>
+      );
+    }
+    if (trendError) {
+      return (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {trendError}
+        </div>
+      );
+    }
+    if (!trend) return null;
+    return (
+      <div className="space-y-4">
+        <IndicatorTrendChart key={trend.canonical_name} points={trend.points} unit={trend.unit} />
+
+        <div className="space-y-2">
+          <div className="text-sm font-medium">历史检测明细</div>
+          <div className="divide-y rounded-lg border">
+            {trend.points
+              .slice()
+              .reverse()
+              .map((p) => {
+                const valueDisplay = formatIndicatorValue(p.value_text, p.unit);
+                const isLong = isLongIndicatorValue(p.value_text, p.unit);
+                return (
+                  <div key={p.id} className="px-3 py-2 text-sm min-w-0">
+                    {isLong ? (
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium break-words">
+                              {p.measured_at}
+                              {p.hospital ? ` · ${p.hospital}` : ""}
+                            </div>
+                            <Link
+                              to={`/records/${p.record_id}`}
+                              className="text-xs text-primary hover:underline break-words"
+                            >
+                              {p.record_title ?? "查看原报告"}
+                            </Link>
+                          </div>
+                          <Badge variant={statusBadgeVariant(p.status)} className="shrink-0">
+                            {INDICATOR_STATUS_LABELS[p.status]}
+                          </Badge>
+                        </div>
+                        <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                          {valueDisplay}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium truncate">
+                            {p.measured_at}
+                            {p.hospital ? ` · ${p.hospital}` : ""}
+                          </div>
+                          <Link
+                            to={`/records/${p.record_id}`}
+                            className="text-xs text-primary hover:underline truncate block"
+                          >
+                            {p.record_title ?? "查看原报告"}
+                          </Link>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-semibold">{valueDisplay}</span>
+                          <Badge variant={statusBadgeVariant(p.status)} className="shrink-0">
+                            {INDICATOR_STATUS_LABELS[p.status]}
+                          </Badge>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const handleSelectMember = (nextId: string) => {
@@ -292,12 +398,17 @@ export function IndicatorsPage() {
             })}
           </div>
 
-          {/* 右栏：历年趋势图与明细 */}
-          <div className="lg:col-span-7 lg:sticky lg:top-6 space-y-4">
-            {trendError ? (
-              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-                {trendError}
-              </div>
+          {/* 右栏：历年趋势图与明细（窄屏 < 1024px 置顶展示，桌面端保持右侧吸顶） */}
+          <div
+            data-testid="indicator-trend-panel"
+            className="order-first lg:order-none lg:col-span-7 lg:sticky lg:top-6 space-y-4"
+          >
+            {trendLoading ? (
+              <Card>
+                <CardContent>{renderTrendBody()}</CardContent>
+              </Card>
+            ) : trendError ? (
+              renderTrendBody()
             ) : trend ? (
               <Card>
                 <CardHeader>
@@ -311,92 +422,34 @@ export function IndicatorsPage() {
                     </div>
                   </div>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  <IndicatorTrendChart
-                    key={trend.canonical_name}
-                    points={trend.points}
-                    unit={trend.unit}
-                  />
-
-                  <div className="space-y-2">
-                    <div className="text-sm font-medium">历史检测明细</div>
-                    <div className="divide-y rounded-lg border">
-                      {trend.points
-                        .slice()
-                        .reverse()
-                        .map((p) => {
-                          const valueDisplay = formatIndicatorValue(p.value_text, p.unit);
-                          const isLong = isLongIndicatorValue(p.value_text, p.unit);
-                          return (
-                            <div key={p.id} className="px-3 py-2 text-sm min-w-0">
-                              {isLong ? (
-                                <div className="space-y-1.5 min-w-0">
-                                  <div className="flex items-start justify-between gap-2 min-w-0">
-                                    <div className="min-w-0 flex-1">
-                                      <div className="font-medium break-words">
-                                        {p.measured_at}
-                                        {p.hospital ? ` · ${p.hospital}` : ""}
-                                      </div>
-                                      <Link
-                                        to={`/records/${p.record_id}`}
-                                        className="text-xs text-primary hover:underline break-words"
-                                      >
-                                        {p.record_title ?? "查看原报告"}
-                                      </Link>
-                                    </div>
-                                    <Badge
-                                      variant={statusBadgeVariant(p.status)}
-                                      className="shrink-0"
-                                    >
-                                      {INDICATOR_STATUS_LABELS[p.status]}
-                                    </Badge>
-                                  </div>
-                                  <div className="rounded-md bg-muted/40 px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
-                                    {valueDisplay}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-between gap-2 min-w-0">
-                                  <div className="min-w-0 flex-1">
-                                    <div className="font-medium truncate">
-                                      {p.measured_at}
-                                      {p.hospital ? ` · ${p.hospital}` : ""}
-                                    </div>
-                                    <Link
-                                      to={`/records/${p.record_id}`}
-                                      className="text-xs text-primary hover:underline truncate block"
-                                    >
-                                      {p.record_title ?? "查看原报告"}
-                                    </Link>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span className="font-semibold">{valueDisplay}</span>
-                                    <Badge
-                                      variant={statusBadgeVariant(p.status)}
-                                      className="shrink-0"
-                                    >
-                                      {INDICATOR_STATUS_LABELS[p.status]}
-                                    </Badge>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </div>
-                  </div>
-                </CardContent>
+                <CardContent>{renderTrendBody()}</CardContent>
               </Card>
             ) : (
               <Card>
                 <CardContent className="py-12 text-center text-sm text-muted-foreground">
-                  点击左侧任意指标查看历年变化曲线
+                  点击列表任意指标查看历年变化曲线
                 </CardContent>
               </Card>
             )}
           </div>
         </div>
       )}
+
+      {/* 窄屏点击指标弹窗：免去滚回顶部，关闭后保留原滚动位置 */}
+      <Dialog open={trendDialogOpen} onOpenChange={setTrendDialogOpen}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{trend?.canonical_name ?? selectedName ?? "指标趋势"}</DialogTitle>
+            {trend && (
+              <p className="text-xs text-muted-foreground">
+                {trend.category} · 共 {trend.points.length} 次记录
+                {trend.unit ? ` · 单位：${trend.unit}` : ""}
+              </p>
+            )}
+          </DialogHeader>
+          {renderTrendBody()}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

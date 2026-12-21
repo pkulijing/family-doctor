@@ -1088,4 +1088,31 @@ describe("核心页面冒烟渲染", () => {
       expect(screen.getByText("已将 1 条关联记录合并到当前记录。")).toBeInTheDocument(),
     );
   });
+
+  it("IndicatorsPage 窄屏趋势图置顶且点击列表项打开弹窗", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("1023px"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      renderPage(<IndicatorsPage />, "/indicators");
+      const panel = await waitFor(() => screen.getByTestId("indicator-trend-panel"));
+      expect(panel).toHaveClass("order-first", "lg:order-none");
+
+      const itemBtn = await waitFor(() => screen.getByRole("button", { name: /空腹血糖 \(GLU\)/ }));
+      fireEvent.click(itemBtn);
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+      expect(screen.getByRole("dialog")).toHaveTextContent("历史检测明细");
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });
